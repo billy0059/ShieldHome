@@ -35,6 +35,7 @@ class CalendarSetupDialog(
     private val currentDockPackagesProvider: () -> List<String>,
     private val discoveredCalendarsProvider: () -> List<DiscoveredCalendar>,
     private val onOpenCalendarFilter: () -> Unit,
+    private val onOpenFamilyBoard: () -> Unit,
     private val onSyncRequested: suspend () -> Int
 ) : Dialog(context, R.style.Theme_ShieldHome_Dialog) {
 
@@ -56,9 +57,9 @@ class CalendarSetupDialog(
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             background = ContextCompat.getDrawable(context, R.drawable.bg_dialog_panel)
-            setPadding(dp(28), dp(24), dp(28), dp(24))
+            setPadding(dp(26), dp(24), dp(26), dp(24))
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = ViewGroup.LayoutParams(dp(640), ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = ViewGroup.LayoutParams(dp(740), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
         // Left: QR Code on clean white rounded card
@@ -104,7 +105,7 @@ class CalendarSetupDialog(
         right.addView(tvUrl)
 
         val desc = TextView(context).apply {
-            text = "請確認手機與電視連在同一個 Wi-Fi。掃碼後只要貼一次 Google 家庭日曆橋接網址，之後家人共用 Gmail 日曆給你就自動同步；也可切換天氣地點與快捷列。"
+            text = "請確認手機與電視連在同一個 Wi-Fi。掃碼後只要貼一次 Google 日曆橋接網址，之後共用進來的 Gmail 日曆都會自動同步；也可切換天氣地點與快捷列。"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setLineSpacing(dp(3).toFloat(), 1f)
             setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
@@ -144,6 +145,10 @@ class CalendarSetupDialog(
             dismiss()
             onOpenCalendarFilter()
         }
+        val btnFamilyBoard = makeButton("留言板 QR") {
+            dismiss()
+            onOpenFamilyBoard()
+        }
         val btnHolidays = makeButton("加台灣假日") {
             val current = prefs.getCalendarSources().toMutableList()
             if (current.none { it.url == LauncherPrefs.TAIWAN_HOLIDAYS_ICS }) {
@@ -168,6 +173,7 @@ class CalendarSetupDialog(
 
         btnRow.addView(btnSync)
         btnRow.addView(btnMembers)
+        btnRow.addView(btnFamilyBoard)
         btnRow.addView(btnHolidays)
         btnRow.addView(btnClose)
         right.addView(btnRow)
@@ -214,14 +220,14 @@ class CalendarSetupDialog(
             isClickable = true
             gravity = Gravity.CENTER
             background = ContextCompat.getDrawable(context, R.drawable.bg_pill_button)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(ContextCompat.getColor(context, R.color.text_primary))
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(11), dp(8), dp(11), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginEnd = dp(8)
+                marginEnd = dp(6)
             }
             setOnClickListener { onClick() }
         }

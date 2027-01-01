@@ -24,6 +24,9 @@ import tw.shield.home.calendar.CalendarEvent
 import tw.shield.home.calendar.CalendarRepository
 import tw.shield.home.calendar.DiscoveredCalendar
 import tw.shield.home.data.LauncherPrefs
+import tw.shield.home.net.SetupHttpServer
+import tw.shield.home.notes.FamilyNote
+import tw.shield.home.notes.FamilyNoteRepository
 import tw.shield.home.ui.CalendarMonthView
 import tw.shield.home.ui.WeatherIconView
 import tw.shield.home.weather.WeatherRepository
@@ -49,6 +52,7 @@ class CalendarDreamService : DreamService() {
     private lateinit var prefs: LauncherPrefs
     private lateinit var calendarRepo: CalendarRepository
     private lateinit var weatherRepo: WeatherRepository
+    private lateinit var familyNoteRepo: FamilyNoteRepository
 
     private lateinit var driftContainer: FrameLayout
     private lateinit var standbyPage: LinearLayout
@@ -61,6 +65,10 @@ class CalendarDreamService : DreamService() {
     private lateinit var tvWeatherTemp: TextView
     private lateinit var tvWeatherCityCond: TextView
     private lateinit var tvWeatherMeta: TextView
+    private lateinit var dreamNoteCard: LinearLayout
+    private lateinit var dreamNoteBar: View
+    private lateinit var tvDreamNoteMeta: TextView
+    private lateinit var tvDreamNoteText: TextView
     private lateinit var tvTodayHeader: TextView
     private lateinit var todayEventsContainer: LinearLayout
     private lateinit var upcomingContainer: LinearLayout
@@ -75,8 +83,11 @@ class CalendarDreamService : DreamService() {
 
     private var visibleEvents: List<CalendarEvent> = emptyList()
     private var discoveredCalendars: List<DiscoveredCalendar> = emptyList()
+    private var familyNotes: List<FamilyNote> = emptyList()
+    private var dreamNoteIndex: Int = 0
     private var lastCalendarSyncedMs: Long = 0L
     private var lastWeatherSyncedMs: Long = 0L
+    private var lastNotesSyncedMs: Long = 0L
     private var showingMonthPage: Boolean = false
     private var driftStep: Int = 0
 
@@ -103,6 +114,7 @@ class CalendarDreamService : DreamService() {
         prefs = LauncherPrefs(this)
         calendarRepo = CalendarRepository(this)
         weatherRepo = WeatherRepository(this)
+        familyNoteRepo = FamilyNoteRepository(this)
 
         bindViews()
         renderClockAndDate()
@@ -157,6 +169,7 @@ class CalendarDreamService : DreamService() {
         dreamScope = null
         visibleEvents = emptyList()
         discoveredCalendars = emptyList()
+        familyNotes = emptyList()
         if (::todayEventsContainer.isInitialized) todayEventsContainer.removeAllViews()
         if (::upcomingContainer.isInitialized) upcomingContainer.removeAllViews()
         if (::monthCalendarView.isInitialized) monthCalendarView.setEvents(emptyList())
@@ -173,6 +186,10 @@ class CalendarDreamService : DreamService() {
         tvWeatherTemp = findViewById(R.id.dreamWeatherTemp)
         tvWeatherCityCond = findViewById(R.id.dreamWeatherCityCond)
         tvWeatherMeta = findViewById(R.id.dreamWeatherMeta)
+        dreamNoteCard = findViewById(R.id.dreamNoteCard)
+        dreamNoteBar = findViewById(R.id.dreamNoteBar)
+        tvDreamNoteMeta = findViewById(R.id.dreamNoteMeta)
+        tvDreamNoteText = findViewById(R.id.dreamNoteText)
         tvTodayHeader = findViewById(R.id.dreamTodayHeader)
         todayEventsContainer = findViewById(R.id.dreamTodayEventsContainer)
         upcomingContainer = findViewById(R.id.dreamUpcomingContainer)
@@ -199,6 +216,16 @@ class CalendarDreamService : DreamService() {
             lastWeatherSyncedMs = cachedWeather.updatedAtEpochMs
             renderWeather(cachedWeather)
         }
+
+        familyNotes = familyNoteRepo.loadCached()
+        renderDreamNote()
+    }
+
+    private fun findBridgeUrl(): String? {
+        val sources = prefs.getCalendarSources()
+        return sources.firstOrNull { it.enabled && it.id == SetupHttpServer.BRIDGE_SOURCE_ID }?.url
+            ?: sources.firstOrNull { it.enabled && it.url.contains("script.google.com/macros/") }?.url
+            ?: sources.firstOrNull { it.id == SetupHttpServer.BRIDGE_SOURCE_ID }?.url
     }
 
     private suspend fun refreshStaleDataIfNeeded() {
@@ -219,6 +246,39 @@ class CalendarDreamService : DreamService() {
                 renderWeather(w)
             }
         }
+        val bridgeUrl = findBridgeUrl()
+        if (bridgeUrl != null && now - lastNotesSyncedMs > 120_000L) {
+            val freshNotes = familyNoteRepo.syncFromBridge(bridgeUrl)
+            if (freshNotes != null) {
+                lastNotesSyncedMs = System.currentTimeMillis()
+                familyNotes = freshNotes
+                renderDreamNote()
+            }
+        }
+    }
+
+    private fun renderDreamNote() {
+        if (familyNotes.isEmpty()) {
+            dreamNoteCard.visibility = View.GONE
+            return
+        }
+        val idx = dreamNoteIndex % familyNotes.size
+        val note = familyNotes[idx]
+        val accent = safeColor(note.colorHex)
+        dreamNoteCard.visibility = View.VISIBLE
+        dreamNoteCard.background = GradientDrawable().apply {
+            cornerRadius = dp(16).toFloat()
+            setColor(Color.argb(30, Color.red(accent), Color.green(accent), Color.blue(accent)))
+            setStroke(dp(1), Color.argb(60, Color.red(accent), Color.green(accent), Color.blue(accent)))
+        }
+        dreamNoteBar.background = GradientDrawable().apply {
+            cornerRadius = dp(2).toFloat()
+            setColor(accent)
+        }
+        val pinStr = if (note.pinned) "📌 " else ""
+        val countSuffix = if (familyNotes.size > 1) " · ${idx + 1}/${familyNotes.size}" else ""
+        tvDreamNoteMeta.text = "$pinStr${note.icon} ${note.author} · ${note.relativeTimeLabel()}$countSuffix"
+        tvDreamNoteText.text = note.text
     }
 
     private fun filterVisibleEvents(events: List<CalendarEvent>): List<CalendarEvent> {
@@ -327,6 +387,10 @@ class CalendarDreamService : DreamService() {
 
     private fun togglePageWithDrift() {
         showingMonthPage = !showingMonthPage
+        if (!showingMonthPage && familyNotes.size > 1) {
+            dreamNoteIndex = (dreamNoteIndex + 1) % familyNotes.size
+            renderDreamNote()
+        }
         val incoming = if (showingMonthPage) monthPage else standbyPage
         val outgoing = if (showingMonthPage) standbyPage else monthPage
 

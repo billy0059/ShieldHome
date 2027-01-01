@@ -4,8 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Color
 
 /**
- * Self-contained, zero-dependency ISO/IEC 18004 QR Code encoder (Byte mode, ECC Level L, Versions 1..6).
- * Enough capacity for up to 134 UTF-8 bytes — plenty for LAN setup URLs like http://192.168.1.42:8787.
+ * Self-contained, zero-dependency ISO/IEC 18004 QR Code encoder (Byte mode, ECC Level L, Versions 1..9).
+ * Supports up to 230 UTF-8 bytes — covering both LAN setup URLs and long Google Apps Script board URLs.
  */
 object QrCodeGenerator {
 
@@ -17,14 +17,17 @@ object QrCodeGenerator {
         val alignCenters: IntArray
     )
 
-    // Level L specs for Versions 1..6 (ISO 18004 Table 9)
+    // Level L specs for Versions 1..9 (ISO 18004 Table 9; all uniform RS block lengths)
     private val SPECS = listOf(
         VersionSpec(1, 26, 7, 1, intArrayOf()),
         VersionSpec(2, 44, 10, 1, intArrayOf(6, 18)),
         VersionSpec(3, 70, 15, 1, intArrayOf(6, 22)),
         VersionSpec(4, 100, 20, 1, intArrayOf(6, 26)),
         VersionSpec(5, 134, 26, 1, intArrayOf(6, 30)),
-        VersionSpec(6, 172, 18, 2, intArrayOf(6, 34))
+        VersionSpec(6, 172, 18, 2, intArrayOf(6, 34)),
+        VersionSpec(7, 196, 20, 2, intArrayOf(6, 22, 38)),
+        VersionSpec(8, 242, 24, 2, intArrayOf(6, 24, 42)),
+        VersionSpec(9, 292, 30, 2, intArrayOf(6, 26, 46))
     )
 
     fun encodeMatrix(text: String): Array<BooleanArray> {
@@ -145,6 +148,22 @@ object QrCodeGenerator {
             setFunc(modules, isFunction, size - 1 - i, 8, false)
         }
         setFunc(modules, isFunction, size - 8, 8, true) // Dark module
+
+        // Version info blocks (required for Version >= 7)
+        if (spec.version >= 7) {
+            var rem = spec.version
+            for (i in 0 until 12) {
+                rem = (rem shl 1) xor ((rem ushr 11) * 0x1F25)
+            }
+            val bits = (spec.version shl 12) or rem
+            for (i in 0 until 18) {
+                val dark = getBit(bits, i)
+                val a = size - 11 + (i % 3)
+                val b = i / 3
+                setFunc(modules, isFunction, a, b, dark)
+                setFunc(modules, isFunction, b, a, dark)
+            }
+        }
     }
 
     private fun drawFinder(m: Array<BooleanArray>, f: Array<BooleanArray>, cr: Int, cc: Int) {

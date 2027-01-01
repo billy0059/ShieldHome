@@ -206,134 +206,195 @@
                     android:layout_weight="1" />
             </LinearLayout>
 
-            <!-- RIGHT CARD: Atmospheric Current Weather + 7-Day Forecast -->
+            <!-- RIGHT COLUMN (34%): Family Message Board (top 56%) + Compact 3-Day Weather (bottom 44%) -->
             <LinearLayout
-                android:id="@+id/weatherCard"
+                android:id="@+id/rightColumn"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="34"
-                android:background="@drawable/bg_weather_panel"
-                android:orientation="vertical"
-                android:paddingStart="16dp"
-                android:paddingTop="12dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="10dp">
+                android:orientation="vertical">
 
-                <!-- Location & Condition Header -->
+                <!-- TOP CARD: Frosted Message Board (larger, up to 3 notes per page) -->
                 <LinearLayout
+                    android:id="@+id/familyBoardCard"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingBottom="5dp">
-
-                    <TextView
-                        android:id="@+id/tvWeatherLocation"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:ellipsize="end"
-                        android:fontFamily="sans-serif-medium"
-                        android:maxLines="1"
-                        android:text="定位中…"
-                        android:textColor="@color/text_primary"
-                        android:textSize="15sp" />
-
-                    <TextView
-                        android:id="@+id/tvWeatherCondition"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="—"
-                        android:textColor="#B8C7D9"
-                        android:textSize="12.5sp" />
-                </LinearLayout>
-
-                <!-- Hero Current Weather -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingBottom="8dp">
-
-                    <tw.shield.home.ui.WeatherIconView
-                        android:id="@+id/ivWeatherIcon"
-                        android:layout_width="50dp"
-                        android:layout_height="50dp"
-                        android:layout_marginEnd="8dp" />
-
-                    <TextView
-                        android:id="@+id/tvWeatherTemp"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="8dp"
-                        android:fontFamily="sans-serif-thin"
-                        android:fontFeatureSettings="tnum"
-                        android:includeFontPadding="false"
-                        android:text="--°"
-                        android:textColor="@color/text_primary"
-                        android:textSize="42sp" />
+                    android:layout_height="0dp"
+                    android:layout_marginBottom="10dp"
+                    android:layout_weight="56"
+                    android:background="@drawable/bg_board_panel"
+                    android:orientation="vertical"
+                    android:paddingStart="14dp"
+                    android:paddingTop="10dp"
+                    android:paddingEnd="14dp"
+                    android:paddingBottom="9dp">
 
                     <LinearLayout
-                        android:layout_width="0dp"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:gravity="end"
-                        android:orientation="vertical">
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingBottom="5dp">
 
                         <TextView
-                            android:id="@+id/tvWeatherApparent"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="留言板"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13.5sp" />
+
+                        <TextView
+                            android:id="@+id/tvBoardPage"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:fontFeatureSettings="tnum"
-                            android:text=""
-                            android:textColor="#D4DAE3"
-                            android:textSize="11.5sp" />
-
-                        <TextView
-                            android:id="@+id/tvWeatherHiLo"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:fontFeatureSettings="tnum"
-                            android:text=""
-                            android:textColor="#A8B8CC"
-                            android:textSize="11sp" />
-
-                        <TextView
-                            android:id="@+id/tvWeatherDetail"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:fontFeatureSettings="tnum"
-                            android:text=""
+                            android:text="掃碼留言"
                             android:textColor="#8A94A3"
                             android:textSize="10.5sp" />
                     </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginBottom="6dp"
+                        android:background="@color/stroke_hairline" />
+
+                    <LinearLayout
+                        android:id="@+id/familyBoardContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical" />
                 </LinearLayout>
 
-                <!-- Hairline separator -->
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:layout_marginBottom="6dp"
-                    android:background="@color/stroke_hairline" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:paddingBottom="4dp"
-                    android:text="未來一週"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
-
-                <!-- 7-Day Forecast Rows -->
+                <!-- BOTTOM CARD: Compact Atmospheric Current Weather + 3-Day Forecast -->
                 <LinearLayout
-                    android:id="@+id/weatherForecastContainer"
+                    android:id="@+id/weatherCard"
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical" />
+                    android:layout_weight="44"
+                    android:background="@drawable/bg_weather_panel"
+                    android:orientation="vertical"
+                    android:paddingStart="14dp"
+                    android:paddingTop="9dp"
+                    android:paddingEnd="14dp"
+                    android:paddingBottom="7dp">
+
+                    <!-- Location & Condition Header -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingBottom="3dp">
+
+                        <TextView
+                            android:id="@+id/tvWeatherLocation"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:fontFamily="sans-serif-medium"
+                            android:maxLines="1"
+                            android:text="定位中…"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13.5sp" />
+
+                        <TextView
+                            android:id="@+id/tvWeatherCondition"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="—"
+                            android:textColor="#B8C7D9"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <!-- Hero Current Weather -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingBottom="5dp">
+
+                        <tw.shield.home.ui.WeatherIconView
+                            android:id="@+id/ivWeatherIcon"
+                            android:layout_width="36dp"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="7dp" />
+
+                        <TextView
+                            android:id="@+id/tvWeatherTemp"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:fontFamily="sans-serif-thin"
+                            android:fontFeatureSettings="tnum"
+                            android:includeFontPadding="false"
+                            android:text="--°"
+                            android:textColor="@color/text_primary"
+                            android:textSize="32sp" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:gravity="end"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/tvWeatherApparent"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFeatureSettings="tnum"
+                                android:text=""
+                                android:textColor="#D4DAE3"
+                                android:textSize="10.5sp" />
+
+                            <TextView
+                                android:id="@+id/tvWeatherHiLo"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFeatureSettings="tnum"
+                                android:text=""
+                                android:textColor="#A8B8CC"
+                                android:textSize="10sp" />
+
+                            <TextView
+                                android:id="@+id/tvWeatherDetail"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFeatureSettings="tnum"
+                                android:text=""
+                                android:textColor="#8A94A3"
+                                android:textSize="9.5sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Hairline separator -->
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginBottom="3dp"
+                        android:background="@color/stroke_hairline" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingBottom="1dp"
+                        android:text="未來 3 天"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="10sp" />
+
+                    <!-- 3-Day Forecast Rows -->
+                    <LinearLayout
+                        android:id="@+id/weatherForecastContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical" />
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
 
@@ -374,40 +435,41 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- ALL APPS DRAWER OVERLAY (Hidden until user presses Down from Dock or clicks "全部 App") -->
+    <!-- ALL APPS DRAWER OVERLAY (Hidden until user presses Down from Dock) -->
     <LinearLayout
         android:id="@+id/allAppsOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="@color/bg_pitch_black"
-        android:clipChildren="true"
-        android:clipToPadding="true"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:orientation="vertical"
-        android:paddingStart="44dp"
-        android:paddingTop="28dp"
-        android:paddingEnd="44dp"
-        android:paddingBottom="20dp"
+        android:paddingStart="40dp"
+        android:paddingTop="18dp"
+        android:paddingEnd="40dp"
+        android:paddingBottom="10dp"
         android:visibility="gone">
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-light"
-            android:paddingBottom="12dp"
+            android:paddingStart="12dp"
+            android:paddingBottom="4dp"
             android:text="@string/label_all_apps_title"
             android:textColor="@color/text_primary"
-            android:textSize="26sp" />
+            android:textSize="22sp" />
 
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/rvAllApps"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:clipChildren="true"
+            android:clipChildren="false"
             android:clipToPadding="true"
-            android:paddingStart="8dp"
+            android:paddingStart="10dp"
             android:paddingTop="6dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="10dp" />
+            android:paddingEnd="10dp"
+            android:paddingBottom="6dp" />
     </LinearLayout>
 </FrameLayout>

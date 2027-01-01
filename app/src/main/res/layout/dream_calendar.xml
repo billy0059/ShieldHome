@@ -50,7 +50,7 @@
                     android:letterSpacing="-0.02"
                     android:text="23:30"
                     android:textColor="@color/text_primary"
-                    android:textSize="94sp" />
+                    android:textSize="86sp" />
 
                 <TextView
                     android:id="@+id/dreamDateLarge"
@@ -67,14 +67,14 @@
                     android:id="@+id/dreamWeatherCard"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="24dp"
+                    android:layout_marginTop="18dp"
                     android:background="@drawable/bg_weather_panel"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingStart="18dp"
-                    android:paddingTop="14dp"
+                    android:paddingTop="13dp"
                     android:paddingEnd="18dp"
-                    android:paddingBottom="14dp">
+                    android:paddingBottom="13dp">
 
                     <tw.shield.home.ui.WeatherIconView
                         android:id="@+id/dreamWeatherIcon"
@@ -120,6 +120,58 @@
                             android:text=""
                             android:textColor="#9AA8BC"
                             android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Frosted Family Note Card (Shown on StandBy only when active notes exist) -->
+                <LinearLayout
+                    android:id="@+id/dreamNoteCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_board_panel"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="14dp"
+                    android:paddingTop="11dp"
+                    android:paddingEnd="16dp"
+                    android:paddingBottom="11dp"
+                    android:visibility="gone">
+
+                    <View
+                        android:id="@+id/dreamNoteBar"
+                        android:layout_width="3dp"
+                        android:layout_height="38dp"
+                        android:layout_marginEnd="11dp"
+                        android:background="#6BA3D6" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/dreamNoteMeta"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:fontFamily="sans-serif-medium"
+                            android:maxLines="1"
+                            android:text=""
+                            android:textColor="#B8C7D9"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/dreamNoteText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="3dp"
+                            android:ellipsize="end"
+                            android:maxLines="2"
+                            android:text=""
+                            android:textColor="@color/text_primary"
+                            android:textSize="14.5sp" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>

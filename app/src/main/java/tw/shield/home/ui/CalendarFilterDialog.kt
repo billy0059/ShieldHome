@@ -73,7 +73,7 @@ class CalendarFilterDialog(
             setTextColor(ContextCompat.getColor(context, R.color.text_primary))
         }
         val tvHint = TextView(context).apply {
-            text = "按確認鍵切換是否顯示於首頁月曆（新共用進來的家人日曆預設自動開啟）"
+            text = "按確認鍵切換是否顯示於首頁月曆（新共用進來的日曆預設自動開啟）"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
             setPadding(0, dp(3), 0, 0)

@@ -68,8 +68,8 @@ class AllAppsAdapter(
             isLongClickable = true
             clipChildren = false
             clipToPadding = false
-            val pad = AppTileFactory.dp(ctx, 8)
-            setPadding(pad, pad, pad, AppTileFactory.dp(ctx, 12))
+            val padH = AppTileFactory.dp(ctx, 4)
+            setPadding(padH, AppTileFactory.dp(ctx, 4), padH, AppTileFactory.dp(ctx, 6))
             layoutParams = RecyclerView.LayoutParams(
                 RecyclerView.LayoutParams.MATCH_PARENT,
                 RecyclerView.LayoutParams.WRAP_CONTENT
@@ -95,8 +95,8 @@ class AllAppsAdapter(
                 }
             }
             layoutParams = FrameLayout.LayoutParams(
-                AppTileFactory.dp(ctx, 152),
-                AppTileFactory.dp(ctx, 86)
+                AppTileFactory.dp(ctx, 142),
+                AppTileFactory.dp(ctx, 80)
             )
         }
 
@@ -119,15 +119,15 @@ class AllAppsAdapter(
 
         val label = TextView(ctx).apply {
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
-                AppTileFactory.dp(ctx, 156),
+                AppTileFactory.dp(ctx, 146),
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = AppTileFactory.dp(ctx, 6)
+                topMargin = AppTileFactory.dp(ctx, 4)
             }
         }
 

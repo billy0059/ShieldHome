@@ -209,7 +209,7 @@ class SetupHttpServer(
                 parsed.add(
                     CalendarSource(
                         id = BRIDGE_SOURCE_ID,
-                        name = "Google 家庭日曆",
+                        name = "Google 日曆橋接",
                         url = bridgeUrl,
                         colorHex = "#6BA3D6",
                         enabled = true
@@ -435,10 +435,10 @@ class SetupHttpServer(
   <p class="sub">透過區域網路同步到電視，關閉電視上的設定視窗後即自動停止連線。</p>
 
   <section>
-    <h2>Google 家庭日曆橋接 <span class="badge">推薦・多人 Gmail</span></h2>
+    <h2>Google 日曆橋接 <span class="badge">推薦・多人 Gmail</span></h2>
     <p class="hint">
       貼上一次你的 Google Apps Script 網址即可永遠同步（無 OAuth 過期問題）。<br>
-      之後只要家人把 Gmail 日曆「共用」給你，電視會自動抓出所有成員日曆與原本顏色，不用再碰任何設定！
+      之後只要把其他 Gmail 日曆「共用」給你，電視會自動抓出所有成員日曆與原本顏色，不用再碰任何設定！
     </p>
     <input type="url" id="bridgeUrl" placeholder="https://script.google.com/macros/s/.../exec">
     <div id="discoveredWrap" style="margin-top:14px; display:none;">

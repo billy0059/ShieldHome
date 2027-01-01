@@ -46,6 +46,9 @@ import tw.shield.home.calendar.DiscoveredCalendar
 import tw.shield.home.data.AppRepository
 import tw.shield.home.data.LauncherPrefs
 import tw.shield.home.data.TvAppInfo
+import tw.shield.home.net.SetupHttpServer
+import tw.shield.home.notes.FamilyNote
+import tw.shield.home.notes.FamilyNoteRepository
 import tw.shield.home.ui.AllAppsAdapter
 import tw.shield.home.ui.AmbientBackdropView
 import tw.shield.home.ui.AppActionDialog
@@ -55,6 +58,7 @@ import tw.shield.home.ui.CalendarMonthView
 import tw.shield.home.ui.CalendarSetupDialog
 import tw.shield.home.ui.DayEventsDialog
 import tw.shield.home.ui.DockEditorDialog
+import tw.shield.home.ui.FamilyBoardDialog
 import tw.shield.home.ui.NetworkStatusIconView
 import tw.shield.home.ui.TempRangeBarView
 import tw.shield.home.ui.WeatherIconView
@@ -83,6 +87,7 @@ class MainActivity : Activity() {
     private lateinit var appRepo: AppRepository
     private lateinit var calendarRepo: CalendarRepository
     private lateinit var weatherRepo: WeatherRepository
+    private lateinit var familyNoteRepo: FamilyNoteRepository
 
     // Views
     private lateinit var ambientBackdrop: AmbientBackdropView
@@ -112,6 +117,9 @@ class MainActivity : Activity() {
     private lateinit var tvWeatherDetail: TextView
     private lateinit var weatherForecastContainer: LinearLayout
 
+    private lateinit var tvBoardPage: TextView
+    private lateinit var familyBoardContainer: LinearLayout
+
     private lateinit var dockBand: LinearLayout
     private lateinit var tvFocusedAppLabel: TextView
 
@@ -127,9 +135,14 @@ class MainActivity : Activity() {
     private var discoveredCalendars: List<DiscoveredCalendar> = emptyList()
     private var lastSyncedMs: Long = 0L
     private var lastWeatherSyncedMs: Long = 0L
+    private var lastNotesSyncedMs: Long = 0L
+    private var familyNotes: List<FamilyNote> = emptyList()
+    private var boardPageIndex: Int = 0
     private var lastRenderedToday: LocalDate = LocalDate.now()
     private var lastFocusedDockIndex: Int = 0
     private var periodicSyncJob: Job? = null
+    private var noteSyncJob: Job? = null
+    private var boardRotateJob: Job? = null
     private var backInvokedCallback: OnBackInvokedCallback? = null
 
     private val globalFocusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
@@ -190,6 +203,7 @@ class MainActivity : Activity() {
         appRepo = AppRepository(this)
         calendarRepo = CalendarRepository(this)
         weatherRepo = WeatherRepository(this)
+        familyNoteRepo = FamilyNoteRepository(this)
 
         bindViews()
         wireInteractions()
@@ -231,7 +245,15 @@ class MainActivity : Activity() {
             }
             performWeatherSync()
         }
+        scope.launch {
+            val cachedNotes = withContext(Dispatchers.IO) { familyNoteRepo.loadCached() }
+            familyNotes = cachedNotes
+            renderFamilyBoard()
+            performNotesSync()
+        }
         startPeriodicSync()
+        startNoteSync()
+        startBoardRotation()
     }
 
     override fun onStart() {
@@ -294,6 +316,9 @@ class MainActivity : Activity() {
         if (System.currentTimeMillis() - lastWeatherSyncedMs > intervalMs) {
             scope.launch { performWeatherSync() }
         }
+        if (findBridgeUrl() != null && System.currentTimeMillis() - lastNotesSyncedMs > 90_000L) {
+            scope.launch { performNotesSync() }
+        }
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -308,6 +333,8 @@ class MainActivity : Activity() {
         }
         window.decorView.viewTreeObserver.removeOnGlobalFocusChangeListener(globalFocusListener)
         periodicSyncJob?.cancel()
+        noteSyncJob?.cancel()
+        boardRotateJob?.cancel()
         scope.cancel()
     }
 
@@ -361,6 +388,9 @@ class MainActivity : Activity() {
         tvWeatherHiLo = findViewById(R.id.tvWeatherHiLo)
         tvWeatherDetail = findViewById(R.id.tvWeatherDetail)
         weatherForecastContainer = findViewById(R.id.weatherForecastContainer)
+
+        tvBoardPage = findViewById(R.id.tvBoardPage)
+        familyBoardContainer = findViewById(R.id.familyBoardContainer)
 
         val pinDrawable = ContextCompat.getDrawable(this, R.drawable.ic_location_pin)
         pinDrawable?.setBounds(0, 0, dp(13), dp(13))
@@ -702,15 +732,54 @@ class MainActivity : Activity() {
             currentDockPackagesProvider = { dockApps.map { it.packageName } },
             discoveredCalendarsProvider = { discoveredCalendars },
             onOpenCalendarFilter = { openCalendarFilterDialog() },
+            onOpenFamilyBoard = { openFamilyBoardDialog() },
             onSyncRequested = {
                 withContext(Dispatchers.Main) {
                     updateClockAndDate()
                     refreshApps(preserveFocus = false)
                     launch { performWeatherSync() }
+                    launch { performNotesSync() }
                     performCalendarSync()
                 }
             }
         ).show()
+    }
+
+    private fun openFamilyBoardDialog() {
+        FamilyBoardDialog(
+            context = this,
+            scope = scope,
+            bridgeUrl = findBridgeUrl(),
+            initialNotes = familyNotes,
+            onDeleteNote = { noteId ->
+                val url = findBridgeUrl() ?: return@FamilyBoardDialog null
+                val updated = familyNoteRepo.deleteNoteFromBridge(url, noteId)
+                if (updated != null) {
+                    familyNotes = updated
+                    boardPageIndex = 0
+                    lastNotesSyncedMs = System.currentTimeMillis()
+                    renderFamilyBoard()
+                }
+                updated
+            },
+            onRefreshNotes = {
+                val url = findBridgeUrl() ?: return@FamilyBoardDialog null
+                val fresh = familyNoteRepo.syncFromBridge(url)
+                if (fresh != null) {
+                    familyNotes = fresh
+                    boardPageIndex = 0
+                    lastNotesSyncedMs = System.currentTimeMillis()
+                    renderFamilyBoard()
+                }
+                fresh
+            }
+        ).apply {
+            setOnDismissListener {
+                if (allAppsOverlay.visibility != View.VISIBLE) {
+                    returnToDefaultDockState()
+                }
+            }
+        }.show()
     }
 
     private fun openCalendarFilterDialog() {
@@ -868,7 +937,7 @@ class MainActivity : Activity() {
         }
 
         weatherForecastContainer.removeAllViews()
-        val days = snapshot.daily.take(7)
+        val days = snapshot.daily.take(3)
         if (days.isEmpty()) return
 
         val weekMin = days.minOf { it.tempMin }
@@ -903,7 +972,7 @@ class MainActivity : Activity() {
 
             val icon = WeatherIconView(this).apply {
                 setWeather(day.weatherCode, isDay = true)
-                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
                     marginEnd = dp(4)
                 }
             }
@@ -981,6 +1050,179 @@ class MainActivity : Activity() {
         weatherCard.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
             cornerRadius = dp(18).toFloat()
             setStroke(dp(1), Color.parseColor("#1EFFFFFF"))
+        }
+    }
+
+    private fun findBridgeUrl(): String? {
+        val sources = prefs.getCalendarSources()
+        return sources.firstOrNull { it.enabled && it.id == SetupHttpServer.BRIDGE_SOURCE_ID }?.url
+            ?: sources.firstOrNull { it.enabled && it.url.contains("script.google.com/macros/") }?.url
+            ?: sources.firstOrNull { it.id == SetupHttpServer.BRIDGE_SOURCE_ID }?.url
+    }
+
+    private suspend fun performNotesSync() {
+        val url = findBridgeUrl() ?: return
+        val fresh = familyNoteRepo.syncFromBridge(url) ?: return
+        lastNotesSyncedMs = System.currentTimeMillis()
+        if (fresh != familyNotes) {
+            familyNotes = fresh
+            boardPageIndex = 0
+            renderFamilyBoard()
+        }
+    }
+
+    private fun startNoteSync() {
+        noteSyncJob?.cancel()
+        noteSyncJob = scope.launch {
+            while (isActive) {
+                delay(120_000L) // Ultra-lightweight <1 KB poll every 2 minutes
+                performNotesSync()
+            }
+        }
+    }
+
+    private fun startBoardRotation() {
+        boardRotateJob?.cancel()
+        boardRotateJob = scope.launch {
+            while (isActive) {
+                delay(10_000L)
+                if (familyNotes.size > 3) {
+                    val totalPages = (familyNotes.size + 2) / 3
+                    boardPageIndex = (boardPageIndex + 1) % totalPages
+                    renderFamilyBoard()
+                }
+            }
+        }
+    }
+
+    private fun renderFamilyBoard() {
+        familyBoardContainer.removeAllViews()
+        if (familyNotes.isEmpty()) {
+            tvBoardPage.text = "掃碼留言"
+            val empty = TextView(this).apply {
+                text = "尚無留言\n按右上角「日曆／天氣」→「留言板 QR」\n用手機掃碼即可留言"
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setLineSpacing(dp(4).toFloat(), 1f)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_muted))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            familyBoardContainer.addView(empty)
+            return
+        }
+
+        val pageSize = 3
+        val totalPages = (familyNotes.size + pageSize - 1) / pageSize
+        if (boardPageIndex >= totalPages) boardPageIndex = 0
+        tvBoardPage.text = if (totalPages > 1) {
+            "${boardPageIndex + 1} / $totalPages"
+        } else {
+            "${familyNotes.size} 則"
+        }
+
+        val start = boardPageIndex * pageSize
+        val pageItems = familyNotes.subList(start, (start + pageSize).coerceAtMost(familyNotes.size))
+        val now = System.currentTimeMillis()
+
+        for ((idx, note) in pageItems.withIndex()) {
+            val accent = safeColor(note.colorHex)
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(Color.argb(28, Color.red(accent), Color.green(accent), Color.blue(accent)))
+                    setStroke(dp(1), Color.argb(56, Color.red(accent), Color.green(accent), Color.blue(accent)))
+                }
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                ).apply {
+                    if (idx < pageSize - 1) bottomMargin = dp(6)
+                }
+            }
+
+            val bar = View(this).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(2).toFloat()
+                    setColor(accent)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(3), LinearLayout.LayoutParams.MATCH_PARENT).apply {
+                    marginEnd = dp(8)
+                    topMargin = dp(1)
+                    bottomMargin = dp(1)
+                }
+            }
+            card.addView(bar)
+
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val metaRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            val pinMark = if (note.pinned) "📌 " else ""
+            val tvAuthor = TextView(this).apply {
+                text = "$pinMark${note.icon} ${note.author}"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(Color.parseColor("#D4DAE3"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tvTime = TextView(this).apply {
+                text = note.relativeTimeLabel(now)
+                fontFeatureSettings = "tnum"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                setTextColor(Color.parseColor("#8A94A3"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = dp(6)
+                }
+            }
+            metaRow.addView(tvAuthor)
+            metaRow.addView(tvTime)
+            col.addView(metaRow)
+
+            val tvText = TextView(this).apply {
+                text = note.text
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setLineSpacing(dp(1).toFloat(), 1f)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), 0, 0)
+            }
+            col.addView(tvText)
+
+            card.addView(col)
+            familyBoardContainer.addView(card)
+        }
+        // Fill remaining slots with transparent spacers so 1–2 notes keep crisp uniform card height
+        val remainingSlots = pageSize - pageItems.size
+        for (s in 0 until remainingSlots) {
+            val spacer = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                    if (pageItems.size + s < pageSize - 1) bottomMargin = dp(6)
+                }
+            }
+            familyBoardContainer.addView(spacer)
         }
     }
 

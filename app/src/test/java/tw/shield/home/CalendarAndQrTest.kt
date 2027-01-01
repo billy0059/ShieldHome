@@ -9,6 +9,7 @@ import tw.shield.home.calendar.CalendarSource
 import tw.shield.home.calendar.IcsParser
 import tw.shield.home.calendar.JsonCalendarParser
 import tw.shield.home.net.QrCodeGenerator
+import tw.shield.home.notes.FamilyNoteRepository
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -302,5 +303,75 @@ class CalendarAndQrTest {
         assertFalse(matrix[0][7])
         // Dark module at (4*version + 9, 8) = (17, 8)
         assertTrue(matrix[n - 8][8])
+    }
+
+    @Test
+    fun generatesValidQrMatrixForLongAppsScriptBoardUrl() {
+        val longUrl = "https://script.google.com/macros/s/AKfycbx1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789/exec?key=home1234&page=board"
+        assertTrue(longUrl.toByteArray(Charsets.UTF_8).size > 134)
+        val matrix = QrCodeGenerator.encodeMatrix(longUrl)
+        val n = matrix.size
+        // Version 7 (45x45) or Version 8 (49x49)
+        assertTrue(n == 45 || n == 49)
+        assertTrue(matrix[0][0])
+        assertTrue(matrix[3][3])
+        assertFalse(matrix[0][7])
+        assertTrue(matrix[n - 8][8])
+    }
+
+    @Test
+    fun parsesAndSortsFamilyNotesWithExpiryFiltering() {
+        val now = 1_800_000_000_000L
+        val json = """
+            {
+              "notes": [
+                {
+                  "id": "expired",
+                  "author": "過期",
+                  "text": "不應出現",
+                  "createdAtMs": ${now - 7200_000L},
+                  "expiresAtMs": ${now - 1000L},
+                  "pinned": false
+                },
+                {
+                  "id": "normal_new",
+                  "author": "媽媽",
+                  "color": "#D97766",
+                  "icon": "🍲",
+                  "text": "冰箱有湯記得熱",
+                  "createdAtMs": ${now - 300_000L},
+                  "expiresAtMs": ${now + 3600_000L},
+                  "pinned": false
+                },
+                {
+                  "id": "pinned_old",
+                  "author": "爸爸",
+                  "color": "#6BA3D6",
+                  "icon": "📌",
+                  "text": "週五晚上聚餐",
+                  "createdAtMs": ${now - 3600_000L},
+                  "expiresAtMs": 0,
+                  "pinned": true
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val notes = FamilyNoteRepository.parseNotesJson(json, nowMs = now)
+        assertEquals(2, notes.size)
+        // Pinned note comes first regardless of older timestamp
+        assertEquals("pinned_old", notes[0].id)
+        assertTrue(notes[0].pinned)
+        assertEquals("normal_new", notes[1].id)
+        assertEquals("媽媽", notes[1].author)
+
+        assertEquals(
+            "https://script.google.com/macros/s/ABC/exec?page=board",
+            FamilyNoteRepository.buildMobileBoardUrl("https://script.google.com/macros/s/ABC/exec")
+        )
+        assertEquals(
+            "https://script.google.com/macros/s/ABC/exec?key=999&page=board",
+            FamilyNoteRepository.buildMobileBoardUrl("https://script.google.com/macros/s/ABC/exec?key=999")
+        )
     }
 }
