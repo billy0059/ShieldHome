@@ -8,8 +8,10 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import tw.shield.home.calendar.CalendarSource
+import tw.shield.home.calendar.DiscoveredCalendar
 import tw.shield.home.data.LauncherPrefs
 import tw.shield.home.data.TvAppInfo
+import tw.shield.home.weather.WeatherRepository
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
@@ -18,14 +20,17 @@ import java.net.ServerSocket
 import java.net.Socket
 
 /**
- * On-demand LAN HTTP server opened ONLY while the user views the TV "日曆設定" QR modal.
+ * On-demand LAN HTTP server opened ONLY while the user views the TV "日曆／天氣" QR modal.
  * Zero background ports or services when on the home screen.
- * Allows pasting Google Calendar private .ics URLs, adding Taiwan Holidays, and picking Dock apps from a phone.
+ * Supports Google Apps Script Family Calendar Bridge (multi-member Gmail calendars),
+ * optional .ics sources, weather city selection, and Dock apps.
  */
 class SetupHttpServer(
     private val prefs: LauncherPrefs,
+    private val weatherRepo: WeatherRepository,
     private val installedAppsProvider: () -> List<TvAppInfo>,
     private val currentDockPackagesProvider: () -> List<String>,
+    private val discoveredCalendarsProvider: () -> List<DiscoveredCalendar>,
     private val onConfigUpdated: suspend () -> Int
 ) {
     private var serverSocket: ServerSocket? = null
@@ -75,7 +80,7 @@ class SetupHttpServer(
 
     private suspend fun handleClient(socket: Socket) {
         socket.use { s ->
-            s.soTimeout = 10_000
+            s.soTimeout = 15_000
             val input = BufferedInputStream(s.getInputStream())
             val req = readHttpRequest(input) ?: return
             val output = s.getOutputStream()
@@ -90,9 +95,22 @@ class SetupHttpServer(
                     }
                     req.method == "POST" && req.path == "/api/config" -> {
                         val eventCount = applyConfigJson(req.body)
+                        val disabled = prefs.getDisabledCalendarIds()
+                        val discovered = JSONArray()
+                        for (c in discoveredCalendarsProvider()) {
+                            discovered.put(
+                                JSONObject().apply {
+                                    put("id", c.id)
+                                    put("name", c.name)
+                                    put("colorHex", c.colorHex)
+                                    put("enabled", c.id !in disabled)
+                                }
+                            )
+                        }
                         val resp = JSONObject().apply {
                             put("ok", true)
                             put("eventCount", eventCount)
+                            put("discoveredCalendars", discovered)
                         }
                         writeResponse(output, 200, "application/json; charset=utf-8", resp.toString())
                     }
@@ -110,9 +128,16 @@ class SetupHttpServer(
         }
     }
 
+    private fun isBridgeSource(s: CalendarSource): Boolean =
+        s.id == BRIDGE_SOURCE_ID || s.url.contains("script.google.com/macros/")
+
     private fun buildConfigJson(): String {
+        val allSources = prefs.getCalendarSources()
+        val bridgeSource = allSources.firstOrNull { isBridgeSource(it) }
+        val extraSources = allSources.filterNot { isBridgeSource(it) }
+
         val sources = JSONArray()
-        for (src in prefs.getCalendarSources()) {
+        for (src in extraSources) {
             sources.put(
                 JSONObject().apply {
                     put("id", src.id)
@@ -123,6 +148,20 @@ class SetupHttpServer(
                 }
             )
         }
+
+        val disabledIds = prefs.getDisabledCalendarIds()
+        val discovered = JSONArray()
+        for (c in discoveredCalendarsProvider()) {
+            discovered.put(
+                JSONObject().apply {
+                    put("id", c.id)
+                    put("name", c.name)
+                    put("colorHex", c.colorHex)
+                    put("enabled", c.id !in disabledIds)
+                }
+            )
+        }
+
         val apps = JSONArray()
         for (app in installedAppsProvider()) {
             apps.put(
@@ -136,10 +175,15 @@ class SetupHttpServer(
         val activeDock = prefs.getDockPackages().ifEmpty { currentDockPackagesProvider() }
         activeDock.forEach { dock.put(it) }
 
+        val weatherLoc = prefs.getWeatherLocation()
         return JSONObject().apply {
+            put("bridgeUrl", bridgeSource?.url ?: "")
             put("sources", sources)
+            put("discoveredCalendars", discovered)
             put("apps", apps)
             put("dock", dock)
+            put("weatherAuto", weatherLoc == null)
+            put("weatherCity", weatherLoc?.name ?: "")
             put("is24Hour", prefs.is24Hour)
             put("showMobileApps", prefs.showMobileApps)
             put("syncIntervalMinutes", prefs.syncIntervalMinutes)
@@ -149,29 +193,77 @@ class SetupHttpServer(
 
     private suspend fun applyConfigJson(body: String): Int {
         val root = JSONObject(body)
-        if (root.has("sources")) {
-            val arr = root.getJSONArray("sources")
+
+        val hasBridgeField = root.has("bridgeUrl")
+        val hasSourcesField = root.has("sources")
+        if (hasBridgeField || hasSourcesField) {
+            val existing = prefs.getCalendarSources()
+            val bridgeUrl = if (hasBridgeField) {
+                root.optString("bridgeUrl", "").trim()
+            } else {
+                existing.firstOrNull { isBridgeSource(it) }?.url ?: ""
+            }
+
             val parsed = mutableListOf<CalendarSource>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val url = o.optString("url", "").trim()
-                if (url.isEmpty()) continue
+            if (bridgeUrl.isNotEmpty()) {
                 parsed.add(
                     CalendarSource(
-                        id = o.optString("id", "cal_${System.currentTimeMillis()}_$i"),
-                        name = o.optString("name", "日曆").trim().ifBlank { "日曆" },
-                        url = url,
-                        colorHex = o.optString("colorHex", "#6BA3D6"),
-                        enabled = o.optBoolean("enabled", true)
+                        id = BRIDGE_SOURCE_ID,
+                        name = "Google 家庭日曆",
+                        url = bridgeUrl,
+                        colorHex = "#6BA3D6",
+                        enabled = true
                     )
                 )
             }
+
+            if (hasSourcesField) {
+                val arr = root.getJSONArray("sources")
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val url = o.optString("url", "").trim()
+                    if (url.isEmpty()) continue
+                    if (url == bridgeUrl) continue
+                    parsed.add(
+                        CalendarSource(
+                            id = o.optString("id", "cal_${System.currentTimeMillis()}_$i"),
+                            name = o.optString("name", "日曆").trim().ifBlank { "日曆" },
+                            url = url,
+                            colorHex = o.optString("colorHex", "#6BA3D6"),
+                            enabled = o.optBoolean("enabled", true)
+                        )
+                    )
+                }
+            } else {
+                parsed.addAll(existing.filterNot { isBridgeSource(it) })
+            }
             prefs.setCalendarSources(parsed)
         }
+
+        if (root.has("disabledCalendarIds")) {
+            val arr = root.getJSONArray("disabledCalendarIds")
+            val disabled = (0 until arr.length())
+                .mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+                .toSet()
+            prefs.setDisabledCalendarIds(disabled)
+        }
+
         if (root.has("dock")) {
             val arr = root.getJSONArray("dock")
             val dock = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
             prefs.setDockPackages(dock)
+        }
+        if (root.has("weatherAuto")) {
+            val isAuto = root.optBoolean("weatherAuto", true)
+            val city = root.optString("weatherCity", "").trim()
+            if (isAuto || city.isEmpty()) {
+                prefs.setWeatherLocation(null)
+            } else {
+                val resolved = weatherRepo.geocodeCity(city)
+                if (resolved != null) {
+                    prefs.setWeatherLocation(resolved)
+                }
+            }
         }
         if (root.has("is24Hour")) prefs.is24Hour = root.optBoolean("is24Hour", true)
         if (root.has("showMobileApps")) prefs.showMobileApps = root.optBoolean("showMobileApps", false)
@@ -245,6 +337,8 @@ class SetupHttpServer(
     }
 
     companion object {
+        const val BRIDGE_SOURCE_ID = "apps_script_bridge"
+
         fun findLocalIpv4(): String? {
             return try {
                 val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null
@@ -286,13 +380,17 @@ class SetupHttpServer(
   }
   .wrap { max-width: 640px; margin: 0 auto; }
   h1 { font-size: 22px; font-weight: 500; margin: 0 0 6px; letter-spacing: -0.01em; }
-  .sub { color: #8e8e93; font-size: 14px; margin: 0 0 24px; }
+  .sub { color: #8e8e93; font-size: 14px; margin: 0 0 22px; }
   section {
     background: #111114; border: 1px solid rgba(255,255,255,0.09);
-    border-radius: 14px; padding: 18px; margin-bottom: 18px;
+    border-radius: 14px; padding: 18px; margin-bottom: 16px;
   }
-  h2 { font-size: 15px; font-weight: 500; margin: 0 0 12px; color: #e5e5ea; }
-  .hint { font-size: 13px; color: #8e8e93; margin: 0 0 14px; }
+  h2 { font-size: 15px; font-weight: 500; margin: 0 0 10px; color: #e5e5ea; }
+  .badge {
+    display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 99px;
+    background: rgba(107,163,214,0.18); color: #7cc4fa; margin-left: 6px; vertical-align: middle;
+  }
+  .hint { font-size: 13px; color: #8e8e93; margin: 0 0 12px; }
   .src-item {
     border: 1px solid rgba(255,255,255,0.08); border-radius: 10px;
     padding: 12px; margin-bottom: 10px; background: #18181c;
@@ -303,29 +401,32 @@ class SetupHttpServer(
     border: 1px solid rgba(255,255,255,0.14); border-radius: 8px;
     padding: 9px 11px; font-size: 14px; width: 100%;
   }
-  input[type=text]:focus, input[type=url]:focus { outline: none; border-color: rgba(255,255,255,0.45); }
+  input[type=text]:focus, input[type=url]:focus { outline: none; border-color: rgba(107,163,214,0.8); }
   .color-dot {
-    width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent;
+    width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent;
     cursor: pointer; flex: 0 0 auto;
   }
   .color-dot.active { border-color: #fff; }
+  .cal-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
   .btn {
     appearance: none; border: 1px solid rgba(255,255,255,0.16);
     background: rgba(255,255,255,0.08); color: #f2f2f7;
-    padding: 9px 14px; border-radius: 9px; font-size: 14px; cursor: pointer;
+    padding: 8px 13px; border-radius: 9px; font-size: 13.5px; cursor: pointer;
   }
   .btn:active { opacity: 0.75; }
-  .btn-primary { background: #f2f2f7; color: #000; border-color: #f2f2f7; font-weight: 500; width: 100%; padding: 12px; }
+  .btn-primary { background: #f2f2f7; color: #000; border-color: #f2f2f7; font-weight: 500; width: 100%; padding: 12px; font-size: 15px; }
   .btn-danger { color: #e07a72; border-color: rgba(224,122,114,0.3); background: transparent; padding: 6px 10px; font-size: 13px; }
-  .dock-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; max-height: 240px; overflow-y: auto; }
+  .dock-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 8px; max-height: 240px; overflow-y: auto; }
   .app-chip {
     display: flex; align-items: center; gap: 8px; padding: 8px 10px;
     border-radius: 8px; background: #18181c; border: 1px solid rgba(255,255,255,0.08);
     font-size: 13px; cursor: pointer; user-select: none;
   }
-  .app-chip.selected { border-color: rgba(255,255,255,0.5); background: rgba(255,255,255,0.12); }
+  .app-chip.selected { border-color: rgba(107,163,214,0.75); background: rgba(107,163,214,0.14); }
+  .app-chip.dim { opacity: 0.45; }
   .toggle-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; font-size: 14px; }
-  #status { margin-top: 12px; font-size: 14px; color: #8e8e93; min-height: 22px; text-align: center; }
+  details summary { cursor: pointer; color: #9ea6b2; font-size: 13.5px; user-select: none; }
+  #status { margin-top: 12px; font-size: 14px; color: #7cc4fa; min-height: 22px; text-align: center; }
 </style>
 </head>
 <body>
@@ -334,12 +435,48 @@ class SetupHttpServer(
   <p class="sub">透過區域網路同步到電視，關閉電視上的設定視窗後即自動停止連線。</p>
 
   <section>
-    <h2>Google 行事曆來源（支援 .ics 或 Apps Script JSON）</h2>
-    <p class="hint">電腦版 Google 日曆 → 設定 → 左側點選日曆 → 整合日曆 → 複製「iCal 格式的私密網址」貼在下方。</p>
-    <div id="sources"></div>
-    <div class="row" style="margin-top:10px;">
-      <button class="btn" type="button" onclick="addSource()">＋ 新增日曆網址</button>
-      <button class="btn" type="button" onclick="addTaiwanHolidays()">＋ 加入台灣國定假日</button>
+    <h2>Google 家庭日曆橋接 <span class="badge">推薦・多人 Gmail</span></h2>
+    <p class="hint">
+      貼上一次你的 Google Apps Script 網址即可永遠同步（無 OAuth 過期問題）。<br>
+      之後只要家人把 Gmail 日曆「共用」給你，電視會自動抓出所有成員日曆與原本顏色，不用再碰任何設定！
+    </p>
+    <input type="url" id="bridgeUrl" placeholder="https://script.google.com/macros/s/.../exec">
+    <div id="discoveredWrap" style="margin-top:14px; display:none;">
+      <div style="font-size:13px;color:#b8c7d9;margin-bottom:8px;">已自動偵測的成員／日曆（點一下可切換顯示）</div>
+      <div id="discoveredCals" class="dock-grid"></div>
+    </div>
+  </section>
+
+  <section>
+    <details>
+      <summary>其他 .ics 日曆網址（選填，例如台灣國定假日）</summary>
+      <div style="margin-top:12px;">
+        <div id="sources"></div>
+        <div class="row" style="margin-top:8px;margin-bottom:0;">
+          <button class="btn" type="button" onclick="addSource()">＋ 新增 .ics 網址</button>
+          <button class="btn" type="button" onclick="addTaiwanHolidays()">＋ 加入台灣國定假日</button>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <section>
+    <h2>天氣地點設定</h2>
+    <label class="toggle-row">
+      <span>自動偵測目前位置</span>
+      <input type="checkbox" id="weatherAuto" onchange="toggleWeatherCityInput()">
+    </label>
+    <div id="weatherCityWrap" style="margin-top:8px;">
+      <input type="text" id="weatherCity" placeholder="輸入城市名稱（例如：台北市、新竹市、台中市、高雄、Tokyo）">
+      <div class="row" style="margin-top:8px;margin-bottom:0;">
+        <button class="btn" type="button" onclick="pickCity('台北市')">台北</button>
+        <button class="btn" type="button" onclick="pickCity('新北市')">新北</button>
+        <button class="btn" type="button" onclick="pickCity('桃園市')">桃園</button>
+        <button class="btn" type="button" onclick="pickCity('新竹市')">新竹</button>
+        <button class="btn" type="button" onclick="pickCity('台中市')">台中</button>
+        <button class="btn" type="button" onclick="pickCity('台南市')">台南</button>
+        <button class="btn" type="button" onclick="pickCity('高雄市')">高雄</button>
+      </div>
     </div>
   </section>
 
@@ -374,28 +511,67 @@ class SetupHttpServer(
 
 <script>
 const PALETTE = ['#E5E5EA','#6BA3D6','#D97766','#78B894','#C8A464','#A78EC9'];
-let state = { sources: [], apps: [], dock: [], taiwanHolidaysUrl: '' };
+let state = { bridgeUrl: '', sources: [], discoveredCalendars: [], apps: [], dock: [], taiwanHolidaysUrl: '' };
 
 async function load() {
   const res = await fetch('/api/config');
   state = await res.json();
+  document.getElementById('bridgeUrl').value = state.bridgeUrl || '';
+  document.getElementById('weatherAuto').checked = state.weatherAuto !== false;
+  document.getElementById('weatherCity').value = state.weatherCity || '';
+  toggleWeatherCityInput();
   document.getElementById('is24Hour').checked = !!state.is24Hour;
   document.getElementById('showMobileApps').checked = !!state.showMobileApps;
   document.getElementById('syncMinutes').value = String(state.syncIntervalMinutes || 30);
+  renderDiscovered();
   renderSources();
   renderDock();
+}
+
+function renderDiscovered() {
+  const wrap = document.getElementById('discoveredWrap');
+  const el = document.getElementById('discoveredCals');
+  const list = state.discoveredCalendars || [];
+  if (!list.length) {
+    wrap.style.display = 'none';
+    return;
+  }
+  wrap.style.display = 'block';
+  el.innerHTML = list.map((c, i) => `
+    <div class="app-chip ${'$'}{c.enabled ? 'selected' : 'dim'}" onclick="toggleDiscovered(${'$'}{i})">
+      <span class="cal-dot" style="background:${'$'}{esc(c.colorHex)}"></span>
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${'$'}{esc(c.name)}</span>
+      <span>${'$'}{c.enabled ? '✓' : '—'}</span>
+    </div>
+  `).join('');
+}
+
+function toggleDiscovered(i) {
+  state.discoveredCalendars[i].enabled = !state.discoveredCalendars[i].enabled;
+  renderDiscovered();
+}
+
+function toggleWeatherCityInput() {
+  const auto = document.getElementById('weatherAuto').checked;
+  document.getElementById('weatherCityWrap').style.display = auto ? 'none' : 'block';
+}
+
+function pickCity(name) {
+  document.getElementById('weatherAuto').checked = false;
+  document.getElementById('weatherCity').value = name;
+  toggleWeatherCityInput();
 }
 
 function renderSources() {
   const el = document.getElementById('sources');
   if (!state.sources.length) {
-    el.innerHTML = '<p class="hint">尚未新增任何日曆。點下方按鈕加入。</p>';
+    el.innerHTML = '<p class="hint">尚未新增額外 .ics 日曆。</p>';
     return;
   }
   el.innerHTML = state.sources.map((s, idx) => `
     <div class="src-item">
       <div class="row">
-        <input type="text" value="${'$'}{esc(s.name)}" placeholder="日曆名稱（例如：個人、家庭）"
+        <input type="text" value="${'$'}{esc(s.name)}" placeholder="日曆名稱"
           style="flex:1;" oninput="state.sources[${'$'}{idx}].name=this.value">
         <button class="btn btn-danger" type="button" onclick="removeSource(${'$'}{idx})">移除</button>
       </div>
@@ -451,22 +627,34 @@ function setColor(i, c) { state.sources[i].colorHex = c; renderSources(); }
 
 async function saveAll() {
   const st = document.getElementById('status');
-  st.textContent = '同步中...';
+  st.textContent = '同步中（首次讀取多人日曆可能需要數秒）...';
   try {
+    const disabledIds = (state.discoveredCalendars || []).filter(c => !c.enabled).map(c => c.id);
     const res = await fetch('/api/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        bridgeUrl: document.getElementById('bridgeUrl').value.trim(),
         sources: state.sources,
+        disabledCalendarIds: disabledIds,
         dock: state.dock,
+        weatherAuto: document.getElementById('weatherAuto').checked,
+        weatherCity: document.getElementById('weatherCity').value,
         is24Hour: document.getElementById('is24Hour').checked,
         showMobileApps: document.getElementById('showMobileApps').checked,
         syncIntervalMinutes: Number(document.getElementById('syncMinutes').value)
       })
     });
     const data = await res.json();
-    if (data.ok) st.textContent = '已儲存並同步到電視（共載入 ' + data.eventCount + ' 筆行程）';
-    else st.textContent = '錯誤：' + (data.error || '儲存失敗');
+    if (data.ok) {
+      if (Array.isArray(data.discoveredCalendars)) {
+        state.discoveredCalendars = data.discoveredCalendars;
+        renderDiscovered();
+      }
+      st.textContent = '已儲存並同步到電視（共載入 ' + data.eventCount + ' 筆行程）';
+    } else {
+      st.textContent = '錯誤：' + (data.error || '儲存失敗');
+    }
   } catch (e) {
     st.textContent = '連線失敗，請確認電視設定視窗仍在開啟狀態。';
   }

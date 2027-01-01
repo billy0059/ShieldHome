@@ -198,6 +198,65 @@ class CalendarAndQrTest {
     }
 
     @Test
+    fun parsesV2FamilyBridgeMultiMemberJsonWithColors() {
+        val json = """
+            {
+              "version": 2,
+              "calendars": [
+                { "id": "billy@gmail.com", "name": "Billy", "color": "#6BA3D6" },
+                { "id": "partner@gmail.com", "name": "Partner", "color": "#D97766" }
+              ],
+              "events": [
+                {
+                  "id": "e1",
+                  "calendarId": "billy@gmail.com",
+                  "calendarName": "Billy",
+                  "color": "#6BA3D6",
+                  "title": "牙醫回診",
+                  "start": "2027-01-15T14:00:00+08:00",
+                  "end": "2027-01-15T15:30:00+08:00",
+                  "allDay": false,
+                  "location": "台北"
+                },
+                {
+                  "id": "e2",
+                  "calendarId": "partner@gmail.com",
+                  "calendarName": "Partner",
+                  "color": "#D97766",
+                  "title": "京都旅行",
+                  "start": "2027-05-01",
+                  "end": "2027-05-04",
+                  "allDay": true
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = JsonCalendarParser.parseWithCalendars(
+            jsonContent = json,
+            source = source,
+            windowStart = LocalDate.of(2027, 1, 1),
+            displayZone = taipei
+        )
+
+        assertEquals(2, parsed.calendars.size)
+        assertEquals("billy@gmail.com", parsed.calendars[0].id)
+        assertEquals("Partner", parsed.calendars[1].name)
+        assertEquals("#D97766", parsed.calendars[1].colorHex)
+
+        assertEquals(2, parsed.events.size)
+        assertEquals("billy@gmail.com", parsed.events[0].calendarId)
+        assertEquals("Billy", parsed.events[0].sourceName)
+        assertEquals("#6BA3D6", parsed.events[0].colorHex)
+
+        assertEquals("partner@gmail.com", parsed.events[1].calendarId)
+        assertEquals("Partner", parsed.events[1].sourceName)
+        assertTrue(parsed.events[1].isAllDay)
+        assertEquals(LocalDate.of(2027, 5, 1), parsed.events[1].startDate)
+        assertEquals(LocalDate.of(2027, 5, 3), parsed.events[1].endDate)
+    }
+
+    @Test
     fun generatesValidQrMatrixForLanUrl() {
         val matrix = QrCodeGenerator.encodeMatrix("http://192.168.1.105:8787")
         val n = matrix.size

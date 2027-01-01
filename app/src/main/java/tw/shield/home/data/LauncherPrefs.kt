@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import tw.shield.home.calendar.CalendarSource
+import tw.shield.home.weather.WeatherLocation
 
 /**
  * Lightweight SharedPreferences wrapper storing calendar sources, dock order, hidden apps, and display options.
@@ -19,6 +20,8 @@ class LauncherPrefs(context: Context) {
         private const val KEY_IS_24_HOUR = "is_24_hour"
         private const val KEY_SHOW_MOBILE_APPS = "show_mobile_apps"
         private const val KEY_SYNC_MINUTES = "sync_minutes"
+        private const val KEY_WEATHER_LOCATION = "weather_location"
+        private const val KEY_DISABLED_CALENDAR_IDS = "disabled_calendar_ids"
 
         const val TAIWAN_HOLIDAYS_ICS =
             "https://calendar.google.com/calendar/ical/zh-tw.taiwan%23holiday%40group.v.calendar.google.com/public/basic.ics"
@@ -123,5 +126,57 @@ class LauncherPrefs(context: Context) {
         }
         setHiddenPackages(current)
         return nowHidden
+    }
+
+    fun getWeatherLocation(): WeatherLocation? {
+        val raw = prefs.getString(KEY_WEATHER_LOCATION, null) ?: return null
+        return try {
+            val o = JSONObject(raw)
+            val isAuto = o.optBoolean("isAuto", true)
+            if (isAuto) return null
+            WeatherLocation(
+                name = o.optString("name", "台北市"),
+                latitude = o.getDouble("latitude"),
+                longitude = o.getDouble("longitude"),
+                isAuto = false
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun setWeatherLocation(location: WeatherLocation?) {
+        if (location == null || location.isAuto) {
+            prefs.edit().remove(KEY_WEATHER_LOCATION).apply()
+            return
+        }
+        val o = JSONObject().apply {
+            put("name", location.name)
+            put("latitude", location.latitude)
+            put("longitude", location.longitude)
+            put("isAuto", false)
+        }
+        prefs.edit().putString(KEY_WEATHER_LOCATION, o.toString()).apply()
+    }
+
+    fun getDisabledCalendarIds(): Set<String> {
+        return prefs.getStringSet(KEY_DISABLED_CALENDAR_IDS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun setDisabledCalendarIds(ids: Set<String>) {
+        prefs.edit().putStringSet(KEY_DISABLED_CALENDAR_IDS, ids).apply()
+    }
+
+    fun toggleDisabledCalendarId(id: String): Boolean {
+        val cur = getDisabledCalendarIds().toMutableSet()
+        val nowDisabled = if (cur.contains(id)) {
+            cur.remove(id)
+            false
+        } else {
+            cur.add(id)
+            true
+        }
+        setDisabledCalendarIds(cur)
+        return nowDisabled
     }
 }

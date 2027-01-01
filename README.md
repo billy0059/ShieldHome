@@ -38,11 +38,19 @@
    ./scripts/restore-shield.sh 192.168.1.50
    ```
 
-## 如何串接 Google 行事曆（無 OAuth 過期問題）
+## 如何串接 Google 行事曆（推薦：Google Apps Script 家庭橋接，一勞永逸＋多人 Gmail）
 
-1. 在電視首頁按上方「**日曆設定**」，手機掃描畫面上的 QR Code（需與 Shield 在同一個 Wi-Fi）。
-2. 電腦打開 [Google 日曆](https://calendar.google.com/) → 右上齒輪「設定」→ 左側點選你的日曆 → 捲動到「**整合日曆**」→ 複製「**iCal 格式的私密網址**」。
-3. 貼到手機設定頁並選一個沉穩色標，按「**儲存並立即同步到電視**」即可（也可順手按「＋ 加入台灣國定假日」）。
+無 OAuth 過期問題、不用建 Google Cloud 專案，設定**一次**之後，只要家人把 Gmail 日曆「共用」給你，就會自動帶著各自顏色同步到電視：
+
+1. 電腦打開 [Google Apps Script](https://script.google.com/) → 點「**新專案**」→ 把 [`scripts/google-apps-script-calendar-bridge.gs`](scripts/google-apps-script-calendar-bridge.gs) 整份貼上取代原本內容並儲存。
+2. 右上角「**部署**」→「**新增部署作業**」→ 類型選「**網頁應用程式**」：
+   - **執行身分**：`我`
+   - **誰可以存取**：`所有人`
+3. 授權後複製產出的 `https://script.google.com/macros/s/.../exec` 網址。
+4. 在電視首頁按上方「**日曆／天氣**」，手機掃描畫面上的 QR Code（需與電視同 Wi-Fi），把網址貼進「**Google 家庭日曆橋接**」按「**儲存並立即同步到電視**」。
+5. **新增家人 Gmail 日曆**：請家人在 Google 日曆將日曆「共用」給你的 Gmail（權限選「查看所有活動詳細資料」），電視下次同步即自動出現；可在電視「**成員開關**」或手機設定頁個別勾選要不要顯示。
+
+> 仍完整相容傳統 `.ics` 網址與一鍵加入台灣國定假日。
 
 ## 自行編譯 APK
 

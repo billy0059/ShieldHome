@@ -15,6 +15,17 @@ data class CalendarSource(
 )
 
 /**
+ * Calendar discovered inside a multi-calendar JSON bridge feed (e.g., family members' shared Gmail calendars)
+ * or representing a standalone ICS source.
+ */
+data class DiscoveredCalendar(
+    val id: String,
+    val name: String,
+    val colorHex: String = "#6BA3D6",
+    val sourceId: String = ""
+)
+
+/**
  * Expanded concrete occurrence ready for monthly grid & agenda rendering.
  */
 data class CalendarEvent(
@@ -28,7 +39,8 @@ data class CalendarEvent(
     val startTime: LocalTime? = null,
     val endTime: LocalTime? = null,
     val isAllDay: Boolean = false,
-    val colorHex: String = "#E5E5EA"
+    val colorHex: String = "#E5E5EA",
+    val calendarId: String = ""
 ) {
     fun spansDate(date: LocalDate): Boolean = !date.isBefore(startDate) && !date.isAfter(endDate)
 
@@ -61,5 +73,6 @@ data class SyncResult(
     val events: List<CalendarEvent>,
     val syncedAtEpochMs: Long,
     val errors: List<String> = emptyList(),
-    val fromCache: Boolean = false
+    val fromCache: Boolean = false,
+    val calendars: List<DiscoveredCalendar> = emptyList()
 )

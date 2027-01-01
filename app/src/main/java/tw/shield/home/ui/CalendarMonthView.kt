@@ -38,6 +38,7 @@ class CalendarMonthView @JvmOverloads constructor(
     private var displayedMonth: YearMonth = YearMonth.now()
     private var selectedDate: LocalDate = LocalDate.now()
     private var allEvents: List<CalendarEvent> = emptyList()
+    private var showSelectedHighlight: Boolean = false
 
     private val cells = ArrayList<DayCellViews>(42)
     private val cellDates = arrayOfNulls<LocalDate>(42)
@@ -60,6 +61,13 @@ class CalendarMonthView @JvmOverloads constructor(
     fun getDisplayedMonth(): YearMonth = displayedMonth
 
     fun getSelectedDate(): LocalDate = selectedDate
+
+    fun setSelectionHighlightVisible(visible: Boolean) {
+        if (showSelectedHighlight != visible) {
+            showSelectedHighlight = visible
+            updateSelectedStates()
+        }
+    }
 
     fun setEvents(events: List<CalendarEvent>) {
         allEvents = events
@@ -163,24 +171,24 @@ class CalendarMonthView @JvmOverloads constructor(
 
         val dayNumber = TextView(context).apply {
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             fontFeatureSettings = "tnum"
             includeFontPadding = false
-            val badgeSize = dp(24)
+            val badgeSize = dp(22)
             layoutParams = LayoutParams(badgeSize, badgeSize)
         }
 
         val dotsRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(6)).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(5)).apply {
                 topMargin = dp(2)
             }
         }
 
         val preview = TextView(context).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
@@ -359,7 +367,7 @@ class CalendarMonthView @JvmOverloads constructor(
 
     private fun updateSelectedStates() {
         for (i in 0 until 42) {
-            cells[i].container.isSelected = (cellDates[i] == selectedDate)
+            cells[i].container.isSelected = showSelectedHighlight && (cellDates[i] == selectedDate)
         }
     }
 

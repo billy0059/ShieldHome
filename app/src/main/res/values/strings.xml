@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Shield Home</string>
-    <string name="btn_calendar_setup">日曆設定</string>
+    <string name="btn_calendar_setup">日曆／天氣</string>
     <string name="btn_edit_dock">編輯快捷列</string>
     <string name="btn_all_apps">全部 App</string>
     <string name="btn_system_settings">設定</string>

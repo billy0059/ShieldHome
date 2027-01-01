@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
@@ -21,6 +22,8 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -35,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tw.shield.home.calendar.CalendarEvent
 import tw.shield.home.calendar.CalendarRepository
+import tw.shield.home.calendar.DiscoveredCalendar
 import tw.shield.home.data.AppRepository
 import tw.shield.home.data.LauncherPrefs
 import tw.shield.home.data.TvAppInfo
@@ -42,9 +46,17 @@ import tw.shield.home.ui.AllAppsAdapter
 import tw.shield.home.ui.AmbientBackdropView
 import tw.shield.home.ui.AppActionDialog
 import tw.shield.home.ui.AppTileFactory
+import tw.shield.home.ui.CalendarFilterDialog
 import tw.shield.home.ui.CalendarMonthView
 import tw.shield.home.ui.CalendarSetupDialog
 import tw.shield.home.ui.DockEditorDialog
+import tw.shield.home.ui.TempRangeBarView
+import tw.shield.home.ui.WeatherIconView
+import tw.shield.home.weather.WeatherKind
+import tw.shield.home.weather.WeatherRepository
+import tw.shield.home.weather.WeatherSnapshot
+import tw.shield.home.weather.WmoWeather
+import kotlin.math.roundToInt
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -64,6 +76,7 @@ class MainActivity : Activity() {
     private lateinit var prefs: LauncherPrefs
     private lateinit var appRepo: AppRepository
     private lateinit var calendarRepo: CalendarRepository
+    private lateinit var weatherRepo: WeatherRepository
 
     // Views
     private lateinit var ambientBackdrop: AmbientBackdropView
@@ -88,6 +101,16 @@ class MainActivity : Activity() {
     private lateinit var selectedDayEventsContainer: LinearLayout
     private lateinit var upcomingEventsContainer: LinearLayout
 
+    private lateinit var weatherCard: LinearLayout
+    private lateinit var tvWeatherLocation: TextView
+    private lateinit var tvWeatherCondition: TextView
+    private lateinit var ivWeatherIcon: WeatherIconView
+    private lateinit var tvWeatherTemp: TextView
+    private lateinit var tvWeatherApparent: TextView
+    private lateinit var tvWeatherHiLo: TextView
+    private lateinit var tvWeatherDetail: TextView
+    private lateinit var weatherForecastContainer: LinearLayout
+
     private lateinit var dockBand: LinearLayout
     private lateinit var tvFocusedAppLabel: TextView
 
@@ -100,16 +123,22 @@ class MainActivity : Activity() {
     private var allApps: List<TvAppInfo> = emptyList()
     private var dockApps: List<TvAppInfo> = emptyList()
     private var allEvents: List<CalendarEvent> = emptyList()
+    private var visibleEvents: List<CalendarEvent> = emptyList()
+    private var discoveredCalendars: List<DiscoveredCalendar> = emptyList()
     private var lastSyncedMs: Long = 0L
+    private var lastWeatherSyncedMs: Long = 0L
     private var lastFocusedDockIndex: Int = 0
     private var periodicSyncJob: Job? = null
+    private var backInvokedCallback: OnBackInvokedCallback? = null
 
     private val globalFocusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
         if (newFocus == null) return@OnGlobalFocusChangeListener
         if (isDescendantOf(newFocus, calendarCard)) {
+            calendarMonthView.setSelectionHighlightVisible(true)
             ambientBackdrop.resetToNeutral()
             tvFocusedAppLabel.text = ""
         } else {
+            calendarMonthView.setSelectionHighlightVisible(false)
             resetCalendarToTodayIfNeeded()
         }
     }
@@ -134,27 +163,45 @@ class MainActivity : Activity() {
         prefs = LauncherPrefs(this)
         appRepo = AppRepository(this)
         calendarRepo = CalendarRepository(this)
+        weatherRepo = WeatherRepository(this)
 
         bindViews()
         wireInteractions()
         window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener(globalFocusListener)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = OnBackInvokedCallback { returnToDefaultDockState() }
+            backInvokedCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb
+            )
+        }
 
         updateClockAndDate()
         updateNetworkLabel()
 
-        // Instant cached calendar render before network call
+        // Instant cached calendar & weather render before network calls
         val cached = calendarRepo.loadCached()
         allEvents = cached.events
+        discoveredCalendars = cached.calendars
         lastSyncedMs = cached.syncedAtEpochMs
-        calendarMonthView.setEvents(allEvents)
+        visibleEvents = filterVisibleEvents(allEvents)
+        calendarMonthView.setEvents(visibleEvents)
+        calendarMonthView.setSelectionHighlightVisible(false)
         calendarMonthView.jumpToToday(requestCellFocus = false)
         renderSyncStatus(fromCache = true, errorMsg = null)
+
+        weatherRepo.loadCached()?.let {
+            lastWeatherSyncedMs = it.updatedAtEpochMs
+            renderWeather(it)
+        }
 
         // Load apps and land initial focus on Dock #0 so pressing OK opens favorite app immediately
         refreshApps(preserveFocus = false, requestInitialDockFocus = true)
 
-        // Kick off fresh calendar sync in background
+        // Kick off fresh calendar & weather sync in background
         scope.launch { performCalendarSync() }
+        scope.launch { performWeatherSync() }
         startPeriodicSync()
     }
 
@@ -193,49 +240,58 @@ class MainActivity : Activity() {
         super.onResume()
         updateClockAndDate()
         updateNetworkLabel()
-        if (!isDescendantOf(currentFocus, calendarCard)) {
-            resetCalendarToTodayIfNeeded()
+        if (allAppsOverlay.visibility != View.VISIBLE) {
+            returnToDefaultDockState()
         }
 
-        // Refresh calendar if interval elapsed while watching TV
+        // Refresh calendar & weather if interval elapsed while watching TV
         val intervalMs = prefs.syncIntervalMinutes * 60_000L
         if (prefs.getCalendarSources().any { it.enabled } &&
             System.currentTimeMillis() - lastSyncedMs > intervalMs
         ) {
             scope.launch { performCalendarSync() }
         }
+        if (System.currentTimeMillis() - lastWeatherSyncedMs > intervalMs) {
+            scope.launch { performWeatherSync() }
+        }
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        // Pressing HOME while All Apps is open returns cleanly to Home & Dock
-        if (allAppsOverlay.visibility == View.VISIBLE) {
-            closeAllApps()
-        } else {
-            resetCalendarToTodayIfNeeded()
-            focusDock(lastFocusedDockIndex)
-        }
+        returnToDefaultDockState()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+        }
         window.decorView.viewTreeObserver.removeOnGlobalFocusChangeListener(globalFocusListener)
         periodicSyncJob?.cancel()
         scope.cancel()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (allAppsOverlay.visibility == View.VISIBLE) {
-                closeAllApps()
-                return true
-            }
-            // Never finish a Home launcher on Back; snap focus smoothly to Dock and reset calendar to today
-            resetCalendarToTodayIfNeeded()
-            focusDock(lastFocusedDockIndex)
+        if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            returnToDefaultDockState()
             return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    private fun returnToDefaultDockState() {
+        if (allAppsOverlay.visibility == View.VISIBLE) {
+            closeAllApps()
+            return
+        }
+        calendarMonthView.setSelectionHighlightVisible(false)
+        resetCalendarToTodayIfNeeded()
+        focusDock(lastFocusedDockIndex)
+        dockBand.post {
+            if (allAppsOverlay.visibility != View.VISIBLE && !isDescendantOf(currentFocus, dockBand)) {
+                focusDock(lastFocusedDockIndex)
+            }
+        }
     }
 
     private fun bindViews() {
@@ -260,6 +316,21 @@ class MainActivity : Activity() {
         tvSyncStatus = findViewById(R.id.tvSyncStatus)
         selectedDayEventsContainer = findViewById(R.id.selectedDayEventsContainer)
         upcomingEventsContainer = findViewById(R.id.upcomingEventsContainer)
+
+        weatherCard = findViewById(R.id.weatherCard)
+        tvWeatherLocation = findViewById(R.id.tvWeatherLocation)
+        tvWeatherCondition = findViewById(R.id.tvWeatherCondition)
+        ivWeatherIcon = findViewById(R.id.ivWeatherIcon)
+        tvWeatherTemp = findViewById(R.id.tvWeatherTemp)
+        tvWeatherApparent = findViewById(R.id.tvWeatherApparent)
+        tvWeatherHiLo = findViewById(R.id.tvWeatherHiLo)
+        tvWeatherDetail = findViewById(R.id.tvWeatherDetail)
+        weatherForecastContainer = findViewById(R.id.weatherForecastContainer)
+
+        val pinDrawable = ContextCompat.getDrawable(this, R.drawable.ic_location_pin)
+        pinDrawable?.setBounds(0, 0, dp(13), dp(13))
+        tvWeatherLocation.setCompoundDrawables(pinDrawable, null, null, null)
+        tvWeatherLocation.compoundDrawablePadding = dp(5)
 
         dockBand = findViewById(R.id.dockBand)
         tvFocusedAppLabel = findViewById(R.id.tvFocusedAppLabel)
@@ -581,16 +652,50 @@ class MainActivity : Activity() {
             context = this,
             scope = scope,
             prefs = prefs,
+            weatherRepo = weatherRepo,
             installedAppsProvider = { allApps },
             currentDockPackagesProvider = { dockApps.map { it.packageName } },
+            discoveredCalendarsProvider = { discoveredCalendars },
+            onOpenCalendarFilter = { openCalendarFilterDialog() },
             onSyncRequested = {
                 withContext(Dispatchers.Main) {
                     updateClockAndDate()
                     refreshApps(preserveFocus = false)
+                    launch { performWeatherSync() }
                     performCalendarSync()
                 }
             }
         ).show()
+    }
+
+    private fun openCalendarFilterDialog() {
+        CalendarFilterDialog(
+            context = this,
+            calendars = discoveredCalendars,
+            prefs = prefs,
+            onFilterChanged = { applyCalendarFilterAndRender() }
+        ).apply {
+            setOnDismissListener {
+                if (allAppsOverlay.visibility != View.VISIBLE) {
+                    returnToDefaultDockState()
+                }
+            }
+        }.show()
+    }
+
+    private fun filterVisibleEvents(events: List<CalendarEvent>): List<CalendarEvent> {
+        val disabled = prefs.getDisabledCalendarIds()
+        if (disabled.isEmpty()) return events
+        return events.filterNot { ev ->
+            (ev.calendarId.isNotBlank() && ev.calendarId in disabled) ||
+                ev.sourceId in disabled
+        }
+    }
+
+    private fun applyCalendarFilterAndRender() {
+        visibleEvents = filterVisibleEvents(allEvents)
+        calendarMonthView.setEvents(visibleEvents)
+        renderAgendaForDate(calendarMonthView.getSelectedDate())
     }
 
     private fun showAppActions(app: TvAppInfo) {
@@ -657,7 +762,9 @@ class MainActivity : Activity() {
         val sources = prefs.getCalendarSources()
         if (sources.none { it.enabled }) {
             allEvents = emptyList()
-            calendarMonthView.setEvents(allEvents)
+            visibleEvents = emptyList()
+            discoveredCalendars = emptyList()
+            calendarMonthView.setEvents(visibleEvents)
             renderAgendaForDate(calendarMonthView.getSelectedDate())
             renderSyncStatus(fromCache = false, errorMsg = null)
             return 0
@@ -665,11 +772,11 @@ class MainActivity : Activity() {
         tvSyncStatus.text = getString(R.string.label_syncing)
         val result = calendarRepo.sync(sources)
         allEvents = result.events
+        discoveredCalendars = result.calendars
         lastSyncedMs = result.syncedAtEpochMs
-        calendarMonthView.setEvents(allEvents)
-        renderAgendaForDate(calendarMonthView.getSelectedDate())
+        applyCalendarFilterAndRender()
         renderSyncStatus(fromCache = result.fromCache, errorMsg = result.errors.firstOrNull())
-        return allEvents.size
+        return visibleEvents.size
     }
 
     private fun startPeriodicSync() {
@@ -680,7 +787,152 @@ class MainActivity : Activity() {
                 if (prefs.getCalendarSources().any { it.enabled }) {
                     performCalendarSync()
                 }
+                performWeatherSync()
             }
+        }
+    }
+
+    private suspend fun performWeatherSync() {
+        val snapshot = weatherRepo.sync(prefs.getWeatherLocation())
+        if (snapshot != null) {
+            lastWeatherSyncedMs = snapshot.updatedAtEpochMs
+            renderWeather(snapshot)
+        } else {
+            tvWeatherLocation.text = "無法取得天氣"
+            tvWeatherCondition.text = "離線"
+        }
+    }
+
+    private fun renderWeather(snapshot: WeatherSnapshot) {
+        applyWeatherCardAtmosphere(snapshot.weatherCode, snapshot.isDay)
+
+        tvWeatherLocation.text = snapshot.locationName
+        tvWeatherCondition.text = WmoWeather.labelOf(snapshot.weatherCode)
+        ivWeatherIcon.setWeather(snapshot.weatherCode, snapshot.isDay)
+        tvWeatherTemp.text = "${snapshot.currentTemp.roundToInt()}°"
+        tvWeatherApparent.text = "體感 ${snapshot.apparentTemp.roundToInt()}°"
+
+        val todayForecast = snapshot.daily.firstOrNull()
+        if (todayForecast != null) {
+            tvWeatherHiLo.text = "高 ${todayForecast.tempMax.roundToInt()}°  低 ${todayForecast.tempMin.roundToInt()}°"
+            tvWeatherDetail.text = "濕度 ${snapshot.humidity}% · 降雨 ${todayForecast.rainProb}%"
+        } else {
+            tvWeatherHiLo.text = ""
+            tvWeatherDetail.text = "濕度 ${snapshot.humidity}%"
+        }
+
+        weatherForecastContainer.removeAllViews()
+        val days = snapshot.daily.take(7)
+        if (days.isEmpty()) return
+
+        val weekMin = days.minOf { it.tempMin }
+        val weekMax = days.maxOf { it.tempMax }
+        val today = LocalDate.now()
+
+        for (day in days) {
+            val isToday = day.date == today
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+            }
+
+            val tvDay = TextView(this).apply {
+                text = if (isToday) "今天" else "週${chineseWeekday(day.date.dayOfWeek)}"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = if (isToday) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (isToday) R.color.text_primary else R.color.text_secondary
+                    )
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(34), LinearLayout.LayoutParams.WRAP_CONTENT)
+            }
+            row.addView(tvDay)
+
+            val icon = WeatherIconView(this).apply {
+                setWeather(day.weatherCode, isDay = true)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                    marginEnd = dp(4)
+                }
+            }
+            row.addView(icon)
+
+            val tvRain = TextView(this).apply {
+                text = if (day.rainProb >= 15) "${day.rainProb}%" else ""
+                fontFeatureSettings = "tnum"
+                gravity = Gravity.END
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                setTextColor(Color.parseColor("#6BA3D6"))
+                layoutParams = LinearLayout.LayoutParams(dp(28), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(6)
+                }
+            }
+            row.addView(tvRain)
+
+            val tvMin = TextView(this).apply {
+                text = "${day.tempMin.roundToInt()}°"
+                fontFeatureSettings = "tnum"
+                gravity = Gravity.END
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTextColor(Color.parseColor("#8E95A0"))
+                layoutParams = LinearLayout.LayoutParams(dp(25), LinearLayout.LayoutParams.WRAP_CONTENT)
+            }
+            row.addView(tvMin)
+
+            val rangeBar = TempRangeBarView(this).apply {
+                setRange(weekMin, weekMax, day.tempMin, day.tempMax)
+                layoutParams = LinearLayout.LayoutParams(0, dp(5), 1f).apply {
+                    marginStart = dp(7)
+                    marginEnd = dp(7)
+                }
+            }
+            row.addView(rangeBar)
+
+            val tvMax = TextView(this).apply {
+                text = "${day.tempMax.roundToInt()}°"
+                fontFeatureSettings = "tnum"
+                gravity = Gravity.END
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                layoutParams = LinearLayout.LayoutParams(dp(25), LinearLayout.LayoutParams.WRAP_CONTENT)
+            }
+            row.addView(tvMax)
+
+            weatherForecastContainer.addView(row)
+        }
+    }
+
+    private fun applyWeatherCardAtmosphere(weatherCode: Int, isDay: Boolean) {
+        val colors = when (WmoWeather.kindOf(weatherCode)) {
+            WeatherKind.CLEAR -> if (isDay) {
+                intArrayOf(Color.parseColor("#CC1B2430"), Color.parseColor("#CC121720"), Color.parseColor("#CC0B0D11"))
+            } else {
+                intArrayOf(Color.parseColor("#CC111829"), Color.parseColor("#CC0C111E"), Color.parseColor("#CC090B10"))
+            }
+            WeatherKind.PARTLY_CLOUDY -> if (isDay) {
+                intArrayOf(Color.parseColor("#CC18202B"), Color.parseColor("#CC11151D"), Color.parseColor("#CC0B0D11"))
+            } else {
+                intArrayOf(Color.parseColor("#CC121824"), Color.parseColor("#CC0D1119"), Color.parseColor("#CC090B10"))
+            }
+            WeatherKind.DRIZZLE, WeatherKind.RAIN, WeatherKind.HEAVY_RAIN, WeatherKind.THUNDER -> {
+                intArrayOf(Color.parseColor("#CC101C28"), Color.parseColor("#CC0C141D"), Color.parseColor("#CC090C11"))
+            }
+            WeatherKind.SNOW -> {
+                intArrayOf(Color.parseColor("#CC17202B"), Color.parseColor("#CC111720"), Color.parseColor("#CC0B0E12"))
+            }
+            WeatherKind.CLOUDY, WeatherKind.FOG -> {
+                intArrayOf(Color.parseColor("#CC161920"), Color.parseColor("#CC111318"), Color.parseColor("#CC0B0C0F"))
+            }
+        }
+        weatherCard.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), Color.parseColor("#1EFFFFFF"))
         }
     }
 
@@ -713,8 +965,9 @@ class MainActivity : Activity() {
 
         // 1. Selected day events
         selectedDayEventsContainer.removeAllViews()
-        val dayEvents = allEvents.filter { it.spansDate(date) }
+        val dayEvents = visibleEvents.filter { it.spansDate(date) }
         val hasCalendarConfigured = prefs.getCalendarSources().any { it.enabled }
+        val showMemberTag = discoveredCalendars.count { it.id !in prefs.getDisabledCalendarIds() } > 1
 
         if (dayEvents.isEmpty()) {
             val emptyTv = TextView(this).apply {
@@ -731,7 +984,7 @@ class MainActivity : Activity() {
             selectedDayEventsContainer.addView(emptyTv)
         } else {
             for (ev in dayEvents.take(5)) {
-                selectedDayEventsContainer.addView(buildDayEventRow(ev))
+                selectedDayEventsContainer.addView(buildDayEventRow(ev, showMemberTag))
             }
             if (dayEvents.size > 5) {
                 val more = TextView(this).apply {
@@ -747,7 +1000,7 @@ class MainActivity : Activity() {
         // 2. Upcoming events: always show earliest future events regardless of how far ahead they are
         upcomingEventsContainer.removeAllViews()
         val upcomingStart = if (date.isBefore(today)) today else date.plusDays(1)
-        val upcoming = allEvents
+        val upcoming = visibleEvents
             .filter { !it.startDate.isBefore(upcomingStart) }
             .take(4)
 
@@ -765,7 +1018,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildDayEventRow(ev: CalendarEvent): View {
+    private fun buildDayEventRow(ev: CalendarEvent, showMemberTag: Boolean): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -795,7 +1048,7 @@ class MainActivity : Activity() {
 
         val title = TextView(this).apply {
             text = ev.title
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -804,10 +1057,11 @@ class MainActivity : Activity() {
 
         val metaParts = mutableListOf(ev.formattedTimeRange(prefs.is24Hour))
         if (ev.location.isNotBlank()) metaParts.add(ev.location)
+        if (showMemberTag && ev.sourceName.isNotBlank()) metaParts.add(ev.sourceName)
         val meta = TextView(this).apply {
             text = metaParts.joinToString(" · ")
             fontFeatureSettings = "tnum"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -830,21 +1084,21 @@ class MainActivity : Activity() {
         }
 
         val dateText = if (ev.startDate.year != currentYear) {
-            "${ev.startDate.year}/${ev.startDate.monthValue}/${ev.startDate.dayOfMonth} (${chineseWeekday(ev.startDate.dayOfWeek)})"
+            "${ev.startDate.year}/${ev.startDate.monthValue}/${ev.startDate.dayOfMonth}"
         } else {
             "${ev.startDate.monthValue}/${ev.startDate.dayOfMonth} (${chineseWeekday(ev.startDate.dayOfWeek)})"
         }
         val dateCol = TextView(this).apply {
             text = dateText
             fontFeatureSettings = "tnum"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
-            minWidth = dp(74)
+            minWidth = dp(58)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginEnd = dp(8)
+                marginEnd = dp(6)
             }
         }
         row.addView(dateCol)
@@ -855,7 +1109,7 @@ class MainActivity : Activity() {
                 setColor(safeColor(ev.colorHex))
             }
             layoutParams = LinearLayout.LayoutParams(dp(5), dp(5)).apply {
-                marginEnd = dp(8)
+                marginEnd = dp(6)
             }
         }
         row.addView(dot)
@@ -865,7 +1119,7 @@ class MainActivity : Activity() {
                 "%02d:%02d ".format(ev.startTime.hour, ev.startTime.minute)
             }
             text = "$timePrefix${ev.title}"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END

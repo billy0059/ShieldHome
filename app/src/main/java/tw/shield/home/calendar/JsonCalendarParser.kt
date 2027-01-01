@@ -9,10 +9,15 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 
 /**
- * Optional JSON parser for Google Apps Script bridge endpoints (supports either a JSON array
- * or { "events": [...] }).
+ * JSON parser for the Google Apps Script Family Calendar Bridge (supports v2 { "calendars": [...], "events": [...] }
+ * as well as legacy v1 { "events": [...] } or bare JSON array).
  */
 object JsonCalendarParser {
+
+    data class ParsedJsonFeed(
+        val calendars: List<DiscoveredCalendar>,
+        val events: List<CalendarEvent>
+    )
 
     fun parse(
         jsonContent: String,
@@ -20,12 +25,43 @@ object JsonCalendarParser {
         windowStart: LocalDate,
         @Suppress("UNUSED_PARAMETER") windowEnd: LocalDate,
         displayZone: ZoneId = ZoneId.systemDefault()
-    ): List<CalendarEvent> {
+    ): List<CalendarEvent> = parseWithCalendars(jsonContent, source, windowStart, displayZone).events
+
+    fun parseWithCalendars(
+        jsonContent: String,
+        source: CalendarSource,
+        windowStart: LocalDate,
+        displayZone: ZoneId = ZoneId.systemDefault()
+    ): ParsedJsonFeed {
         val trimmed = jsonContent.trim()
+        val rootObj = if (trimmed.startsWith("{")) JSONObject(trimmed) else null
+        if (rootObj != null && rootObj.has("error")) {
+            throw IllegalStateException(rootObj.optString("error", "Apps Script error"))
+        }
+
+        val discovered = LinkedHashMap<String, DiscoveredCalendar>()
+        val calArr = rootObj?.optJSONArray("calendars")
+        if (calArr != null) {
+            for (i in 0 until calArr.length()) {
+                val c = calArr.optJSONObject(i) ?: continue
+                val cid = c.optString("id", "").trim()
+                val cname = c.optString("name", "").trim()
+                if (cid.isEmpty() && cname.isEmpty()) continue
+                val key = cid.ifEmpty { "${source.id}:$cname" }
+                val color = c.optString("color", "").ifBlank { source.colorHex }
+                discovered[key] = DiscoveredCalendar(
+                    id = key,
+                    name = cname.ifBlank { source.name },
+                    colorHex = color,
+                    sourceId = source.id
+                )
+            }
+        }
+
         val array = when {
             trimmed.startsWith("[") -> JSONArray(trimmed)
-            trimmed.startsWith("{") -> JSONObject(trimmed).optJSONArray("events") ?: JSONArray()
-            else -> return emptyList()
+            rootObj != null -> rootObj.optJSONArray("events") ?: JSONArray()
+            else -> return ParsedJsonFeed(emptyList(), emptyList())
         }
 
         val out = mutableListOf<CalendarEvent>()
@@ -36,7 +72,17 @@ object JsonCalendarParser {
             val allDay = obj.optBoolean("allDay", false)
             val color = obj.optString("color", "").ifBlank { source.colorHex }
             val calName = obj.optString("calendarName", "").ifBlank { source.name }
+            val calId = obj.optString("calendarId", "").ifBlank { "${source.id}:$calName" }
             val uid = obj.optString("id", "${source.id}_$i")
+
+            if (!discovered.containsKey(calId)) {
+                discovered[calId] = DiscoveredCalendar(
+                    id = calId,
+                    name = calName,
+                    colorHex = color,
+                    sourceId = source.id
+                )
+            }
 
             val startRaw = obj.optString("start", "")
             val endRaw = obj.optString("end", startRaw)
@@ -64,12 +110,13 @@ object JsonCalendarParser {
                         startTime = if (allDay) null else startTime,
                         endTime = if (allDay) null else endTime,
                         isAllDay = allDay,
-                        colorHex = color
+                        colorHex = color,
+                        calendarId = calId
                     )
                 )
             }
         }
-        return out
+        return ParsedJsonFeed(discovered.values.toList(), out)
     }
 
     private fun parseIso(raw: String, allDay: Boolean, zone: ZoneId): Pair<LocalDate, LocalTime?>? {
