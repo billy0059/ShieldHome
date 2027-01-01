@@ -12,7 +12,7 @@
     <string name="hint_edit_dock">確認鍵：加入／移除　左右鍵：調整順序　返回鍵：完成</string>
     <string name="label_upcoming">接下來</string>
     <string name="label_no_events_today">這天沒有排定行程</string>
-    <string name="label_no_calendar_hint">尚未連結日曆 — 按上方「日曆設定」用手機掃碼貼上 Google 日曆網址</string>
+    <string name="label_no_calendar_hint">尚未連結日曆 — 按上方「日曆／天氣」用手機掃描 QR Code 貼上 Google 日曆網址</string>
     <string name="label_syncing">同步日曆中…</string>
     <string name="label_all_apps_title">全部應用程式</string>
     <string name="label_all_apps_hint">最上排按「上」或返回鍵回首頁 · 長按確認鍵編輯快捷列</string>

@@ -1,6 +1,7 @@
 package tw.shield.home
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -79,6 +80,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val ALL_APPS_SPAN_COUNT = 5
+        private const val RESUME_SYNC_COOLDOWN_MS = 15_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -117,6 +119,7 @@ class MainActivity : Activity() {
     private lateinit var tvWeatherDetail: TextView
     private lateinit var weatherForecastContainer: LinearLayout
 
+    private lateinit var familyBoardCard: LinearLayout
     private lateinit var tvBoardPage: TextView
     private lateinit var familyBoardContainer: LinearLayout
 
@@ -136,6 +139,9 @@ class MainActivity : Activity() {
     private var lastSyncedMs: Long = 0L
     private var lastWeatherSyncedMs: Long = 0L
     private var lastNotesSyncedMs: Long = 0L
+    private var isCalendarSyncing: Boolean = false
+    private var isNotesSyncing: Boolean = false
+    private var hasCompletedInitialResume: Boolean = false
     private var familyNotes: List<FamilyNote> = emptyList()
     private var boardPageIndex: Int = 0
     private var lastRenderedToday: LocalDate = LocalDate.now()
@@ -143,6 +149,7 @@ class MainActivity : Activity() {
     private var periodicSyncJob: Job? = null
     private var noteSyncJob: Job? = null
     private var boardRotateJob: Job? = null
+    private var activeDialog: Dialog? = null
     private var backInvokedCallback: OnBackInvokedCallback? = null
 
     private val globalFocusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
@@ -161,6 +168,9 @@ class MainActivity : Activity() {
         override fun onReceive(context: Context, intent: Intent) {
             updateClockAndDate()
             updateNetworkLabel()
+            if (familyNotes.isNotEmpty()) {
+                renderFamilyBoard()
+            }
             val nowDate = LocalDate.now()
             if (nowDate != lastRenderedToday) {
                 lastRenderedToday = nowDate
@@ -306,18 +316,24 @@ class MainActivity : Activity() {
             returnToDefaultDockState()
         }
 
-        // Refresh calendar & weather if interval elapsed while watching TV
+        if (!hasCompletedInitialResume) {
+            hasCompletedInitialResume = true
+            return
+        }
+
+        // Immediately sync calendar & notes on returning home (with 15s cooldown to avoid bounce spam)
+        val nowMs = System.currentTimeMillis()
         val intervalMs = prefs.syncIntervalMinutes * 60_000L
         if (prefs.getCalendarSources().any { it.enabled } &&
-            System.currentTimeMillis() - lastSyncedMs > intervalMs
+            nowMs - lastSyncedMs >= RESUME_SYNC_COOLDOWN_MS
         ) {
-            scope.launch { performCalendarSync() }
+            scope.launch { performCalendarSync(silent = true) }
         }
-        if (System.currentTimeMillis() - lastWeatherSyncedMs > intervalMs) {
-            scope.launch { performWeatherSync() }
-        }
-        if (findBridgeUrl() != null && System.currentTimeMillis() - lastNotesSyncedMs > 90_000L) {
+        if (findBridgeUrl() != null && nowMs - lastNotesSyncedMs >= RESUME_SYNC_COOLDOWN_MS) {
             scope.launch { performNotesSync() }
+        }
+        if (nowMs - lastWeatherSyncedMs > intervalMs) {
+            scope.launch { performWeatherSync() }
         }
     }
 
@@ -332,6 +348,9 @@ class MainActivity : Activity() {
             backInvokedCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         }
         window.decorView.viewTreeObserver.removeOnGlobalFocusChangeListener(globalFocusListener)
+        dismissActiveDialog()
+        familyBoardContainer.animate().cancel()
+        familyBoardCard.animate().cancel()
         periodicSyncJob?.cancel()
         noteSyncJob?.cancel()
         boardRotateJob?.cancel()
@@ -346,7 +365,29 @@ class MainActivity : Activity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    private fun showManagedDialog(dialog: Dialog, onDismiss: (() -> Unit)? = null) {
+        dismissActiveDialog()
+        activeDialog = dialog
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
+            onDismiss?.invoke()
+        }
+        dialog.show()
+    }
+
+    private fun dismissActiveDialog() {
+        val d = activeDialog ?: return
+        activeDialog = null
+        if (d.isShowing) {
+            try {
+                d.dismiss()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun returnToDefaultDockState() {
+        dismissActiveDialog()
         if (allAppsOverlay.visibility == View.VISIBLE) {
             closeAllApps()
             return
@@ -389,6 +430,7 @@ class MainActivity : Activity() {
         tvWeatherDetail = findViewById(R.id.tvWeatherDetail)
         weatherForecastContainer = findViewById(R.id.weatherForecastContainer)
 
+        familyBoardCard = findViewById(R.id.familyBoardCard)
         tvBoardPage = findViewById(R.id.tvBoardPage)
         familyBoardContainer = findViewById(R.id.familyBoardContainer)
 
@@ -419,13 +461,13 @@ class MainActivity : Activity() {
         // Top bar deterministic navigation (clean: Calendar/Weather pill + native Gear icon)
         btnCalendarSetup.nextFocusLeftId = R.id.btnCalendarSetup
         btnCalendarSetup.nextFocusRightId = R.id.btnSystemSettings
-        btnCalendarSetup.nextFocusDownId = R.id.btnToday
+        btnCalendarSetup.nextFocusDownId = R.id.familyBoardCard
 
         btnSystemSettings.nextFocusLeftId = R.id.btnCalendarSetup
         btnSystemSettings.nextFocusRightId = R.id.btnSystemSettings
-        btnSystemSettings.nextFocusDownId = R.id.btnNextMonth
+        btnSystemSettings.nextFocusDownId = R.id.familyBoardCard
 
-        // Reset ambient backdrop to calm charcoal when navigating top controls or calendar
+        // Reset ambient backdrop to calm charcoal when navigating top controls, calendar, or board
         val neutralFocusListener = View.OnFocusChangeListener { v, hasFocus ->
             if (v === btnSystemSettings) {
                 v.animate()
@@ -433,6 +475,13 @@ class MainActivity : Activity() {
                     .scaleY(if (hasFocus) 1.08f else 1.0f)
                     .setDuration(110L)
                     .start()
+            } else if (v === familyBoardCard) {
+                v.animate()
+                    .scaleX(if (hasFocus) 1.015f else 1.0f)
+                    .scaleY(if (hasFocus) 1.015f else 1.0f)
+                    .setDuration(120L)
+                    .start()
+                v.elevation = if (hasFocus) dp(6).toFloat() else 0f
             }
             if (hasFocus) {
                 ambientBackdrop.resetToNeutral()
@@ -442,12 +491,35 @@ class MainActivity : Activity() {
                 }
             }
         }
-        listOf(btnCalendarSetup, btnSystemSettings, btnPrevMonth, btnToday, btnNextMonth).forEach {
+        listOf(btnCalendarSetup, btnSystemSettings, btnPrevMonth, btnToday, btnNextMonth, familyBoardCard).forEach {
             it.onFocusChangeListener = neutralFocusListener
         }
 
         btnCalendarSetup.setOnClickListener { openCalendarSetupDialog() }
         btnSystemSettings.setOnClickListener { openSystemSettings() }
+        familyBoardCard.setOnClickListener { openFamilyBoardDialog() }
+        familyBoardCard.setOnKeyListener { v, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    v.playSoundEffect(SoundEffectConstants.NAVIGATION_UP)
+                    btnCalendarSetup.requestFocus()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    v.playSoundEffect(SoundEffectConstants.NAVIGATION_LEFT)
+                    btnNextMonth.requestFocus()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    v.playSoundEffect(SoundEffectConstants.NAVIGATION_DOWN)
+                    focusDock(lastFocusedDockIndex)
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                else -> false
+            }
+        }
 
         // Month header controls
         btnPrevMonth.nextFocusUpId = R.id.btnCalendarSetup
@@ -458,9 +530,9 @@ class MainActivity : Activity() {
         btnToday.nextFocusLeftId = R.id.btnPrevMonth
         btnToday.nextFocusRightId = R.id.btnNextMonth
 
-        btnNextMonth.nextFocusUpId = R.id.btnSystemSettings
+        btnNextMonth.nextFocusUpId = R.id.btnCalendarSetup
         btnNextMonth.nextFocusLeftId = R.id.btnToday
-        btnNextMonth.nextFocusRightId = R.id.btnNextMonth
+        btnNextMonth.nextFocusRightId = R.id.familyBoardCard
 
         val downToGrid = View.OnKeyListener { _, keyCode, event ->
             if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
@@ -505,13 +577,15 @@ class MainActivity : Activity() {
             } else {
                 val dayEvents = visibleEvents.filter { it.spansDate(date) }
                 val showMemberTag = discoveredCalendars.count { it.id !in prefs.getDisabledCalendarIds() } > 1
-                DayEventsDialog(
-                    context = this,
-                    date = date,
-                    events = dayEvents,
-                    is24Hour = prefs.is24Hour,
-                    showMemberTag = showMemberTag
-                ).show()
+                showManagedDialog(
+                    DayEventsDialog(
+                        context = this,
+                        date = date,
+                        events = dayEvents,
+                        is24Hour = prefs.is24Hour,
+                        showMemberTag = showMemberTag
+                    )
+                )
             }
         }
     }
@@ -698,103 +772,116 @@ class MainActivity : Activity() {
         val hidden = prefs.getHiddenPackages()
         val editableApps = allApps.filterNot { it.packageName in hidden }.ifEmpty { allApps }
         val currentDockPkgs = dockApps.map { it.packageName }
-        DockEditorDialog(
-            context = this,
-            allApps = editableApps,
-            initialDockPackages = currentDockPkgs,
-            onDockUpdated = { updatedPkgs ->
-                prefs.setDockPackages(updatedPkgs)
-                dockApps = appRepo.resolveDockApps(allApps, updatedPkgs)
-                rebuildDock()
-            },
-            onResetDefaults = {
-                prefs.clearDockPackages()
-                dockApps = appRepo.resolveDockApps(allApps, emptyList())
-                rebuildDock()
-                dockApps.map { it.packageName }
-            }
-        ).apply {
-            setOnDismissListener {
-                if (allAppsOverlay.visibility != View.VISIBLE) {
-                    focusDock(lastFocusedDockIndex.coerceIn(0, (dockApps.size - 1).coerceAtLeast(0)))
+        showManagedDialog(
+            DockEditorDialog(
+                context = this,
+                allApps = editableApps,
+                initialDockPackages = currentDockPkgs,
+                onDockUpdated = { updatedPkgs ->
+                    prefs.setDockPackages(updatedPkgs)
+                    dockApps = appRepo.resolveDockApps(allApps, updatedPkgs)
+                    rebuildDock()
+                },
+                onResetDefaults = {
+                    prefs.clearDockPackages()
+                    dockApps = appRepo.resolveDockApps(allApps, emptyList())
+                    rebuildDock()
+                    dockApps.map { it.packageName }
                 }
+            )
+        ) {
+            if (allAppsOverlay.visibility != View.VISIBLE) {
+                focusDock(lastFocusedDockIndex.coerceIn(0, (dockApps.size - 1).coerceAtLeast(0)))
             }
-        }.show()
+        }
     }
 
     private fun openCalendarSetupDialog() {
-        CalendarSetupDialog(
-            context = this,
-            scope = scope,
-            prefs = prefs,
-            weatherRepo = weatherRepo,
-            installedAppsProvider = { allApps },
-            currentDockPackagesProvider = { dockApps.map { it.packageName } },
-            discoveredCalendarsProvider = { discoveredCalendars },
-            onOpenCalendarFilter = { openCalendarFilterDialog() },
-            onOpenFamilyBoard = { openFamilyBoardDialog() },
-            onSyncRequested = {
-                withContext(Dispatchers.Main) {
-                    updateClockAndDate()
-                    refreshApps(preserveFocus = false)
-                    launch { performWeatherSync() }
-                    launch { performNotesSync() }
-                    performCalendarSync()
+        showManagedDialog(
+            CalendarSetupDialog(
+                context = this,
+                scope = scope,
+                prefs = prefs,
+                weatherRepo = weatherRepo,
+                installedAppsProvider = { allApps },
+                currentDockPackagesProvider = { dockApps.map { it.packageName } },
+                discoveredCalendarsProvider = { discoveredCalendars },
+                onOpenCalendarFilter = { openCalendarFilterDialog() },
+                onOpenFamilyBoard = { openFamilyBoardDialog() },
+                onSyncRequested = {
+                    withContext(Dispatchers.Main) {
+                        updateClockAndDate()
+                        refreshApps(preserveFocus = false)
+                        launch { performWeatherSync() }
+                        launch { performNotesSync() }
+                        performCalendarSync()
+                    }
                 }
-            }
-        ).show()
+            )
+        )
     }
 
     private fun openFamilyBoardDialog() {
-        FamilyBoardDialog(
-            context = this,
-            scope = scope,
-            bridgeUrl = findBridgeUrl(),
-            initialNotes = familyNotes,
-            onDeleteNote = { noteId ->
-                val url = findBridgeUrl() ?: return@FamilyBoardDialog null
-                val updated = familyNoteRepo.deleteNoteFromBridge(url, noteId)
-                if (updated != null) {
-                    familyNotes = updated
-                    boardPageIndex = 0
-                    lastNotesSyncedMs = System.currentTimeMillis()
-                    renderFamilyBoard()
+        showManagedDialog(
+            FamilyBoardDialog(
+                context = this,
+                scope = scope,
+                bridgeUrl = findBridgeUrl(),
+                initialNotes = familyNotes,
+                onTogglePin = { noteId ->
+                    val url = findBridgeUrl() ?: return@FamilyBoardDialog null
+                    val updated = familyNoteRepo.togglePinOnBridge(url, noteId)
+                    if (updated != null) {
+                        familyNotes = updated
+                        boardPageIndex = 0
+                        lastNotesSyncedMs = System.currentTimeMillis()
+                        renderFamilyBoard()
+                    }
+                    updated
+                },
+                onDeleteNote = { noteId ->
+                    val url = findBridgeUrl() ?: return@FamilyBoardDialog null
+                    val updated = familyNoteRepo.deleteNoteFromBridge(url, noteId)
+                    if (updated != null) {
+                        familyNotes = updated
+                        boardPageIndex = 0
+                        lastNotesSyncedMs = System.currentTimeMillis()
+                        renderFamilyBoard()
+                    }
+                    updated
+                },
+                onRefreshNotes = {
+                    val url = findBridgeUrl() ?: return@FamilyBoardDialog null
+                    val fresh = familyNoteRepo.syncFromBridge(url)
+                    if (fresh != null) {
+                        familyNotes = fresh
+                        boardPageIndex = 0
+                        lastNotesSyncedMs = System.currentTimeMillis()
+                        renderFamilyBoard()
+                    }
+                    fresh
                 }
-                updated
-            },
-            onRefreshNotes = {
-                val url = findBridgeUrl() ?: return@FamilyBoardDialog null
-                val fresh = familyNoteRepo.syncFromBridge(url)
-                if (fresh != null) {
-                    familyNotes = fresh
-                    boardPageIndex = 0
-                    lastNotesSyncedMs = System.currentTimeMillis()
-                    renderFamilyBoard()
-                }
-                fresh
+            )
+        ) {
+            if (allAppsOverlay.visibility != View.VISIBLE) {
+                returnToDefaultDockState()
             }
-        ).apply {
-            setOnDismissListener {
-                if (allAppsOverlay.visibility != View.VISIBLE) {
-                    returnToDefaultDockState()
-                }
-            }
-        }.show()
+        }
     }
 
     private fun openCalendarFilterDialog() {
-        CalendarFilterDialog(
-            context = this,
-            calendars = discoveredCalendars,
-            prefs = prefs,
-            onFilterChanged = { applyCalendarFilterAndRender() }
-        ).apply {
-            setOnDismissListener {
-                if (allAppsOverlay.visibility != View.VISIBLE) {
-                    returnToDefaultDockState()
-                }
+        showManagedDialog(
+            CalendarFilterDialog(
+                context = this,
+                calendars = discoveredCalendars,
+                prefs = prefs,
+                onFilterChanged = { applyCalendarFilterAndRender() }
+            )
+        ) {
+            if (allAppsOverlay.visibility != View.VISIBLE) {
+                returnToDefaultDockState()
             }
-        }.show()
+        }
     }
 
     private fun filterVisibleEvents(events: List<CalendarEvent>): List<CalendarEvent> {
@@ -817,51 +904,53 @@ class MainActivity : Activity() {
         val inDock = idx >= 0
         val hidden = app.packageName in prefs.getHiddenPackages()
 
-        AppActionDialog(
-            context = this,
-            app = app,
-            inDock = inDock,
-            dockIndex = idx,
-            dockCount = currentDockPkgs.size,
-            isHidden = hidden,
-            onToggleDock = {
-                if (inDock) {
-                    currentDockPkgs.remove(app.packageName)
-                } else {
-                    if (currentDockPkgs.size >= 7) currentDockPkgs.removeAt(currentDockPkgs.lastIndex)
-                    currentDockPkgs.add(app.packageName)
-                }
-                prefs.setDockPackages(currentDockPkgs)
-                refreshApps(preserveFocus = allAppsOverlay.visibility != View.VISIBLE)
-            },
-            onMoveDockLeft = {
-                if (idx > 0) {
-                    val tmp = currentDockPkgs[idx - 1]
-                    currentDockPkgs[idx - 1] = currentDockPkgs[idx]
-                    currentDockPkgs[idx] = tmp
+        showManagedDialog(
+            AppActionDialog(
+                context = this,
+                app = app,
+                inDock = inDock,
+                dockIndex = idx,
+                dockCount = currentDockPkgs.size,
+                isHidden = hidden,
+                onToggleDock = {
+                    if (inDock) {
+                        currentDockPkgs.remove(app.packageName)
+                    } else {
+                        if (currentDockPkgs.size >= 7) currentDockPkgs.removeAt(currentDockPkgs.lastIndex)
+                        currentDockPkgs.add(app.packageName)
+                    }
                     prefs.setDockPackages(currentDockPkgs)
-                    lastFocusedDockIndex = idx - 1
+                    refreshApps(preserveFocus = allAppsOverlay.visibility != View.VISIBLE)
+                },
+                onMoveDockLeft = {
+                    if (idx > 0) {
+                        val tmp = currentDockPkgs[idx - 1]
+                        currentDockPkgs[idx - 1] = currentDockPkgs[idx]
+                        currentDockPkgs[idx] = tmp
+                        prefs.setDockPackages(currentDockPkgs)
+                        lastFocusedDockIndex = idx - 1
+                        refreshApps(preserveFocus = allAppsOverlay.visibility != View.VISIBLE)
+                    }
+                },
+                onMoveDockRight = {
+                    if (idx in 0 until currentDockPkgs.lastIndex) {
+                        val tmp = currentDockPkgs[idx + 1]
+                        currentDockPkgs[idx + 1] = currentDockPkgs[idx]
+                        currentDockPkgs[idx] = tmp
+                        prefs.setDockPackages(currentDockPkgs)
+                        lastFocusedDockIndex = idx + 1
+                        refreshApps(preserveFocus = allAppsOverlay.visibility != View.VISIBLE)
+                    }
+                },
+                onOpenDockEditor = {
+                    openDockEditorDialog()
+                },
+                onToggleHidden = {
+                    prefs.toggleHidden(app.packageName)
                     refreshApps(preserveFocus = allAppsOverlay.visibility != View.VISIBLE)
                 }
-            },
-            onMoveDockRight = {
-                if (idx in 0 until currentDockPkgs.lastIndex) {
-                    val tmp = currentDockPkgs[idx + 1]
-                    currentDockPkgs[idx + 1] = currentDockPkgs[idx]
-                    currentDockPkgs[idx] = tmp
-                    prefs.setDockPackages(currentDockPkgs)
-                    lastFocusedDockIndex = idx + 1
-                    refreshApps(preserveFocus = allAppsOverlay.visibility != View.VISIBLE)
-                }
-            },
-            onOpenDockEditor = {
-                openDockEditorDialog()
-            },
-            onToggleHidden = {
-                prefs.toggleHidden(app.packageName)
-                refreshApps(preserveFocus = allAppsOverlay.visibility != View.VISIBLE)
-            }
-        ).show()
+            )
+        )
     }
 
     private fun openSystemSettings() {
@@ -871,7 +960,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private suspend fun performCalendarSync(): Int {
+    private suspend fun performCalendarSync(silent: Boolean = false): Int {
+        if (isCalendarSyncing) return visibleEvents.size
         val sources = prefs.getCalendarSources()
         if (sources.none { it.enabled }) {
             allEvents = emptyList()
@@ -881,17 +971,24 @@ class MainActivity : Activity() {
             renderSyncStatus(fromCache = false, errorMsg = null)
             return 0
         }
-        tvSyncStatus.text = getString(R.string.label_syncing)
-        val result = calendarRepo.sync(sources)
-        val changed = result.events != allEvents || result.calendars != discoveredCalendars
-        allEvents = result.events
-        discoveredCalendars = result.calendars
-        lastSyncedMs = result.syncedAtEpochMs
-        if (changed) {
-            applyCalendarFilterAndRender()
+        isCalendarSyncing = true
+        try {
+            if (!silent) {
+                tvSyncStatus.text = getString(R.string.label_syncing)
+            }
+            val result = calendarRepo.sync(sources)
+            val changed = result.events != allEvents || result.calendars != discoveredCalendars
+            allEvents = result.events
+            discoveredCalendars = result.calendars
+            lastSyncedMs = result.syncedAtEpochMs
+            if (changed) {
+                applyCalendarFilterAndRender()
+            }
+            renderSyncStatus(fromCache = result.fromCache, errorMsg = result.errors.firstOrNull())
+            return visibleEvents.size
+        } finally {
+            isCalendarSyncing = false
         }
-        renderSyncStatus(fromCache = result.fromCache, errorMsg = result.errors.firstOrNull())
-        return visibleEvents.size
     }
 
     private fun startPeriodicSync() {
@@ -1061,13 +1158,19 @@ class MainActivity : Activity() {
     }
 
     private suspend fun performNotesSync() {
+        if (isNotesSyncing) return
         val url = findBridgeUrl() ?: return
-        val fresh = familyNoteRepo.syncFromBridge(url) ?: return
-        lastNotesSyncedMs = System.currentTimeMillis()
-        if (fresh != familyNotes) {
-            familyNotes = fresh
-            boardPageIndex = 0
-            renderFamilyBoard()
+        isNotesSyncing = true
+        try {
+            val fresh = familyNoteRepo.syncFromBridge(url) ?: return
+            lastNotesSyncedMs = System.currentTimeMillis()
+            if (fresh != familyNotes) {
+                familyNotes = fresh
+                boardPageIndex = 0
+                renderFamilyBoard()
+            }
+        } finally {
+            isNotesSyncing = false
         }
     }
 
@@ -1089,18 +1192,33 @@ class MainActivity : Activity() {
                 if (familyNotes.size > 3) {
                     val totalPages = (familyNotes.size + 2) / 3
                     boardPageIndex = (boardPageIndex + 1) % totalPages
-                    renderFamilyBoard()
+                    crossfadeFamilyBoard()
                 }
             }
         }
     }
 
+    private fun crossfadeFamilyBoard() {
+        familyBoardContainer.animate().cancel()
+        familyBoardContainer.animate()
+            .alpha(0f)
+            .setDuration(180L)
+            .withEndAction {
+                renderFamilyBoard()
+                familyBoardContainer.animate()
+                    .alpha(1f)
+                    .setDuration(240L)
+                    .start()
+            }
+            .start()
+    }
+
     private fun renderFamilyBoard() {
         familyBoardContainer.removeAllViews()
         if (familyNotes.isEmpty()) {
-            tvBoardPage.text = "掃碼留言"
+            tvBoardPage.text = "按確認鍵留言"
             val empty = TextView(this).apply {
-                text = "尚無留言\n按右上角「日曆／天氣」→「留言板 QR」\n用手機掃碼即可留言"
+                text = "尚無留言\n選取此卡片按確認鍵開啟 QR Code\n用手機掃描即可留言"
                 gravity = Gravity.CENTER
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 setLineSpacing(dp(4).toFloat(), 1f)
@@ -1126,24 +1244,58 @@ class MainActivity : Activity() {
         val start = boardPageIndex * pageSize
         val pageItems = familyNotes.subList(start, (start + pageSize).coerceAtMost(familyNotes.size))
         val now = System.currentTimeMillis()
+        val itemCount = pageItems.size
+
+        // Dynamic line budget: 1 note gets up to 6 lines, 2 notes get 3 lines each, 3 notes get 2 lines each
+        val dynamicMaxLines = when (itemCount) {
+            1 -> 6
+            2 -> 3
+            else -> 2
+        }
 
         for ((idx, note) in pageItems.withIndex()) {
             val accent = safeColor(note.colorHex)
+            val fresh = note.isFresh(now)
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat()
-                    setColor(Color.argb(28, Color.red(accent), Color.green(accent), Color.blue(accent)))
-                    setStroke(dp(1), Color.argb(56, Color.red(accent), Color.green(accent), Color.blue(accent)))
+                    cornerRadius = dp(11).toFloat()
+                    setColor(
+                        Color.argb(
+                            if (fresh) 42 else 28,
+                            Color.red(accent),
+                            Color.green(accent),
+                            Color.blue(accent)
+                        )
+                    )
+                    setStroke(
+                        dp(1),
+                        Color.argb(
+                            if (fresh) 105 else 56,
+                            Color.red(accent),
+                            Color.green(accent),
+                            Color.blue(accent)
+                        )
+                    )
                 }
-                setPadding(dp(10), dp(7), dp(10), dp(7))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                ).apply {
-                    if (idx < pageSize - 1) bottomMargin = dp(6)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                if (itemCount < 3) {
+                    minimumHeight = dp(if (itemCount == 1) 64 else 58)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (idx < itemCount - 1) bottomMargin = dp(7)
+                    }
+                } else {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        0,
+                        1f
+                    ).apply {
+                        if (idx < pageSize - 1) bottomMargin = dp(6)
+                    }
                 }
             }
 
@@ -1153,7 +1305,7 @@ class MainActivity : Activity() {
                     setColor(accent)
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(3), LinearLayout.LayoutParams.MATCH_PARENT).apply {
-                    marginEnd = dp(8)
+                    marginEnd = dp(9)
                     topMargin = dp(1)
                     bottomMargin = dp(1)
                 }
@@ -1184,11 +1336,12 @@ class MainActivity : Activity() {
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
+            val timeStr = note.relativeTimeLabel(now)
             val tvTime = TextView(this).apply {
-                text = note.relativeTimeLabel(now)
+                text = if (fresh && timeStr.isNotEmpty()) "● $timeStr" else timeStr
                 fontFeatureSettings = "tnum"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-                setTextColor(Color.parseColor("#8A94A3"))
+                setTextColor(Color.parseColor(if (fresh) "#7CC4FA" else "#8A94A3"))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1198,31 +1351,39 @@ class MainActivity : Activity() {
             }
             metaRow.addView(tvAuthor)
             metaRow.addView(tvTime)
+            val expiryStr = note.expiryLabel(now)
+            if (expiryStr.isNotEmpty()) {
+                val tvExpiry = TextView(this).apply {
+                    text = "· $expiryStr"
+                    fontFeatureSettings = "tnum"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                    setTextColor(
+                        Color.parseColor(if (note.isExpiringToday(now)) "#D8B67A" else "#8A94A3")
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginStart = dp(4)
+                    }
+                }
+                metaRow.addView(tvExpiry)
+            }
             col.addView(metaRow)
 
             val tvText = TextView(this).apply {
                 text = note.text
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setLineSpacing(dp(1).toFloat(), 1f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (itemCount == 1) 13f else 12f)
+                setLineSpacing(dp(2).toFloat(), 1f)
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-                maxLines = 2
+                maxLines = dynamicMaxLines
                 ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, dp(2), 0, 0)
+                setPadding(0, dp(3), 0, 0)
             }
             col.addView(tvText)
 
             card.addView(col)
             familyBoardContainer.addView(card)
-        }
-        // Fill remaining slots with transparent spacers so 1–2 notes keep crisp uniform card height
-        val remainingSlots = pageSize - pageItems.size
-        for (s in 0 until remainingSlots) {
-            val spacer = View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                    if (pageItems.size + s < pageSize - 1) bottomMargin = dp(6)
-                }
-            }
-            familyBoardContainer.addView(spacer)
         }
     }
 

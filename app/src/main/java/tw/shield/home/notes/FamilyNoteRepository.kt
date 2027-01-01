@@ -53,6 +53,26 @@ class FamilyNoteRepository(private val context: Context) {
                 val body = httpGet(delUrl)
                 val trimmed = body.trimStart()
                 if (!trimmed.startsWith("{")) return@withContext null
+                val obj = JSONObject(trimmed)
+                if (!obj.optBoolean("ok", false)) return@withContext null
+                val notes = parseNotesJson(trimmed)
+                saveCache(notes)
+                notes
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    suspend fun togglePinOnBridge(bridgeUrl: String, noteId: String): List<FamilyNote>? =
+        withContext(Dispatchers.IO) {
+            val step1 = appendQueryParam(bridgeUrl, "mode", "togglePin") ?: return@withContext null
+            val pinUrl = appendQueryParam(step1, "id", noteId) ?: return@withContext null
+            try {
+                val body = httpGet(pinUrl)
+                val trimmed = body.trimStart()
+                if (!trimmed.startsWith("{")) return@withContext null
+                val obj = JSONObject(trimmed)
+                if (!obj.optBoolean("ok", false)) return@withContext null
                 val notes = parseNotesJson(trimmed)
                 saveCache(notes)
                 notes

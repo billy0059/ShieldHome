@@ -44,10 +44,12 @@ class CalendarSetupDialog(
 
     init {
         buildUi()
-        setOnDismissListener {
-            server?.stop()
-            server = null
-        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        server?.stop()
+        server = null
     }
 
     private fun buildUi() {
@@ -89,7 +91,7 @@ class CalendarSetupDialog(
         }
 
         val title = TextView(context).apply {
-            text = "手機掃碼設定日曆、天氣與快捷列"
+            text = "手機掃描 QR Code 設定日曆、天氣與快捷列"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
             setTextColor(ContextCompat.getColor(context, R.color.text_primary))
@@ -105,7 +107,7 @@ class CalendarSetupDialog(
         right.addView(tvUrl)
 
         val desc = TextView(context).apply {
-            text = "請確認手機與電視連在同一個 Wi-Fi。掃碼後只要貼一次 Google 日曆橋接網址，之後共用進來的 Gmail 日曆都會自動同步；也可切換天氣地點與快捷列。"
+            text = "請確認手機與電視連在同一個 Wi-Fi。掃描後只要貼一次 Google 日曆橋接網址，之後共用進來的 Gmail 日曆都會自動同步；也可切換天氣地點與快捷列。"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setLineSpacing(dp(3).toFloat(), 1f)
             setTextColor(ContextCompat.getColor(context, R.color.text_secondary))

@@ -48,6 +48,7 @@ class CalendarDreamService : DreamService() {
     private var dreamScope: CoroutineScope? = null
     private var tickJob: Job? = null
     private var rotateJob: Job? = null
+    private var noteRotateJob: Job? = null
 
     private lateinit var prefs: LauncherPrefs
     private lateinit var calendarRepo: CalendarRepository
@@ -129,11 +130,14 @@ class CalendarDreamService : DreamService() {
         // Refresh stale calendar & weather quietly in background
         scope.launch { refreshStaleDataIfNeeded() }
 
-        // Clock + date refresh every 15s (also handles midnight rollover & late-night dimness)
+        // Clock + date refresh every 15s (also handles midnight rollover, late-night dimness, and fresh note timestamps)
         tickJob = scope.launch {
             var lastDate = LocalDate.now()
             while (isActive) {
                 renderClockAndDate()
+                if (familyNotes.isNotEmpty()) {
+                    renderDreamNote()
+                }
                 val nowDate = LocalDate.now()
                 if (nowDate != lastDate) {
                     lastDate = nowDate
@@ -151,16 +155,28 @@ class CalendarDreamService : DreamService() {
                 refreshStaleDataIfNeeded()
             }
         }
+
+        // Smooth 12-second independent note rotation while on StandBy page when multiple notes exist
+        noteRotateJob = scope.launch {
+            while (isActive) {
+                delay(12_000L)
+                if (!showingMonthPage && familyNotes.size > 1) {
+                    crossfadeNextDreamNote()
+                }
+            }
+        }
     }
 
     override fun onDreamingStopped() {
         super.onDreamingStopped()
         tickJob?.cancel()
         rotateJob?.cancel()
+        noteRotateJob?.cancel()
         dreamScope?.cancel()
         dreamScope = null
         if (::standbyPage.isInitialized) standbyPage.animate().cancel()
         if (::monthPage.isInitialized) monthPage.animate().cancel()
+        if (::dreamNoteCard.isInitialized) dreamNoteCard.animate().cancel()
     }
 
     override fun onDetachedFromWindow() {
@@ -257,6 +273,23 @@ class CalendarDreamService : DreamService() {
         }
     }
 
+    private fun crossfadeNextDreamNote() {
+        if (familyNotes.size <= 1) return
+        dreamNoteCard.animate().cancel()
+        dreamNoteCard.animate()
+            .alpha(0f)
+            .setDuration(220L)
+            .withEndAction {
+                dreamNoteIndex = (dreamNoteIndex + 1) % familyNotes.size
+                renderDreamNote()
+                dreamNoteCard.animate()
+                    .alpha(1f)
+                    .setDuration(300L)
+                    .start()
+            }
+            .start()
+    }
+
     private fun renderDreamNote() {
         if (familyNotes.isEmpty()) {
             dreamNoteCard.visibility = View.GONE
@@ -265,19 +298,25 @@ class CalendarDreamService : DreamService() {
         val idx = dreamNoteIndex % familyNotes.size
         val note = familyNotes[idx]
         val accent = safeColor(note.colorHex)
+        val now = System.currentTimeMillis()
+        val fresh = note.isFresh(now)
         dreamNoteCard.visibility = View.VISIBLE
         dreamNoteCard.background = GradientDrawable().apply {
             cornerRadius = dp(16).toFloat()
-            setColor(Color.argb(30, Color.red(accent), Color.green(accent), Color.blue(accent)))
-            setStroke(dp(1), Color.argb(60, Color.red(accent), Color.green(accent), Color.blue(accent)))
+            setColor(Color.argb(if (fresh) 44 else 30, Color.red(accent), Color.green(accent), Color.blue(accent)))
+            setStroke(dp(1), Color.argb(if (fresh) 108 else 60, Color.red(accent), Color.green(accent), Color.blue(accent)))
         }
         dreamNoteBar.background = GradientDrawable().apply {
             cornerRadius = dp(2).toFloat()
             setColor(accent)
         }
         val pinStr = if (note.pinned) "📌 " else ""
+        val freshDot = if (fresh) "● " else ""
+        val expiryStr = note.expiryLabel(now)
+        val expirySuffix = if (expiryStr.isNotEmpty()) " · $expiryStr" else ""
         val countSuffix = if (familyNotes.size > 1) " · ${idx + 1}/${familyNotes.size}" else ""
-        tvDreamNoteMeta.text = "$pinStr${note.icon} ${note.author} · ${note.relativeTimeLabel()}$countSuffix"
+        tvDreamNoteMeta.setTextColor(Color.parseColor(if (fresh) "#9CD2FF" else "#B8C7D9"))
+        tvDreamNoteMeta.text = "$pinStr${note.icon} ${note.author} · $freshDot${note.relativeTimeLabel(now)}$expirySuffix$countSuffix"
         tvDreamNoteText.text = note.text
     }
 

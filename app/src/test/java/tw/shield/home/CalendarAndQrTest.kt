@@ -362,8 +362,18 @@ class CalendarAndQrTest {
         // Pinned note comes first regardless of older timestamp
         assertEquals("pinned_old", notes[0].id)
         assertTrue(notes[0].pinned)
+        assertFalse(notes[0].isFresh(now))
+        assertEquals("", notes[0].expiryLabel(now, taipei))
         assertEquals("normal_new", notes[1].id)
         assertEquals("媽媽", notes[1].author)
+        assertTrue(notes[1].isFresh(now))
+        assertEquals("今日止", notes[1].expiryLabel(now, taipei))
+        assertTrue(notes[1].isExpiringToday(now, taipei))
+        val threeDayNote = notes[1].copy(expiresAtMs = now + 3L * 24 * 3600_000L)
+        assertEquals("剩 3 天", threeDayNote.expiryLabel(now, taipei))
+        assertFalse(threeDayNote.isExpiringToday(now, taipei))
+        val tomorrowNote = notes[1].copy(expiresAtMs = now + 24L * 3600_000L)
+        assertEquals("明日止", tomorrowNote.expiryLabel(now, taipei))
 
         assertEquals(
             "https://script.google.com/macros/s/ABC/exec?page=board",

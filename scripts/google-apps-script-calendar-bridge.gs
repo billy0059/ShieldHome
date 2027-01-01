@@ -3,20 +3,20 @@
  *
  * 一支腳本同時搞定：
  * 1. 多人 Gmail 行事曆自動同步（電視讀取：直接用部署網址）
- * 2. 家庭留言板手機網頁（家人手機開：部署網址 + ?page=board，免登入、5G 也能留、可加到主畫面！）
- * 3. 電視輕量留言輪詢（?mode=notes，每 2 分鐘自動同步客廳與房間兩台電視）
+ * 2. 留言板手機網頁（手機開啟：部署網址 + ?page=board，免登入、5G 也能留、可加到主畫面！）
+ * 3. 電視輕量留言同步（?mode=notes，每 2 分鐘自動同步客廳與房間兩台電視）
  *
  * 部署／更新步驟：
- * 1. 打開 https://script.google.com/ 你的專案 → 全選貼上這份程式碼 → Ctrl+S 儲存。
+ * 1. 開啟 https://script.google.com/ 你的專案 → 全選貼上這份程式碼 → Ctrl+S 儲存。
  * 2. 右上角「部署」→ 若是首次選「新增部署作業」，若已部署過選「管理部署作業」→ 點鉛筆編輯 → 版本選「新版本」→「部署」
  *    （網址會維持完全不變，電視不用重貼！）。
  *    - 執行身分：「我」
  *    - 誰可以存取：「所有人」
- * 3. 家人手機留言網址：在你的部署網址後面加上 ?page=board（若有設 SECRET_KEY 則加上 ?key=你的密碼&page=board），
- *    或在電視點「日曆／天氣」→「家庭留言 QR」直接給家人掃碼加入主畫面！
+ * 3. 手機留言網址：在你的部署網址後面加上 ?page=board（若有設 SECRET_KEY 則加上 ?key=你的密碼&page=board），
+ *    或在電視點「日曆／天氣」→「留言板 QR」直接用手機掃描加入主畫面！
  */
 
-// 選填：若想加一層密碼保護，可在此填入自訂密鑰（例如 "myhome2027"）。
+// 選填：若想加一層密碼保護，可在此填入自訂密碼（例如 "myhome2027"）。
 // 留空 "" 則直接透過隨機長網址存取。
 const SECRET_KEY = "";
 
@@ -45,7 +45,7 @@ function doGet(e) {
       .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
   }
 
-  // 2. 電視輕量輪詢留言（?mode=notes）
+  // 2. 電視輕量留言同步（?mode=notes）
   if (params.mode === "notes") {
     return jsonResponse_({
       version: 3,
@@ -54,7 +54,7 @@ function doGet(e) {
     });
   }
 
-  // 3. 電視端直接勾除留言（?mode=deleteNote&id=...）
+  // 3. 電視端直接清除留言（?mode=deleteNote&id=...）
   if (params.mode === "deleteNote" && params.id) {
     const remaining = deleteNoteInternal_(params.id);
     return jsonResponse_({
@@ -63,7 +63,16 @@ function doGet(e) {
     });
   }
 
-  // 4. 預設：回傳完整多人 Gmail 日曆 + 留言板 JSON
+  // 4. 電視端直接釘選／取消釘選留言（?mode=togglePin&id=...）
+  if (params.mode === "togglePin" && params.id) {
+    const updated = togglePinInternal_(params.id);
+    return jsonResponse_({
+      ok: true,
+      notes: updated
+    });
+  }
+
+  // 5. 預設：回傳完整多人 Gmail 日曆 + 留言板 JSON
   return jsonResponse_(buildCalendarAndNotesPayload_());
 }
 
@@ -138,6 +147,10 @@ function apiDeleteNote(key, noteId) {
 
 function apiTogglePinNote(key, noteId) {
   if (!isAuthorized_(key)) throw new Error("Unauthorized");
+  return togglePinInternal_(noteId);
+}
+
+function togglePinInternal_(noteId) {
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
