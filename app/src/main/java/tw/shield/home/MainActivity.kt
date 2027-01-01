@@ -9,7 +9,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -17,9 +19,11 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.SoundEffectConstants
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
@@ -49,7 +53,9 @@ import tw.shield.home.ui.AppTileFactory
 import tw.shield.home.ui.CalendarFilterDialog
 import tw.shield.home.ui.CalendarMonthView
 import tw.shield.home.ui.CalendarSetupDialog
+import tw.shield.home.ui.DayEventsDialog
 import tw.shield.home.ui.DockEditorDialog
+import tw.shield.home.ui.NetworkStatusIconView
 import tw.shield.home.ui.TempRangeBarView
 import tw.shield.home.ui.WeatherIconView
 import tw.shield.home.weather.WeatherKind
@@ -84,11 +90,9 @@ class MainActivity : Activity() {
     private lateinit var calendarCard: LinearLayout
     private lateinit var tvClock: TextView
     private lateinit var tvDate: TextView
-    private lateinit var tvNetworkStatus: TextView
+    private lateinit var ivNetworkStatus: NetworkStatusIconView
     private lateinit var btnCalendarSetup: TextView
-    private lateinit var btnEditDock: TextView
-    private lateinit var btnAllApps: TextView
-    private lateinit var btnSystemSettings: TextView
+    private lateinit var btnSystemSettings: ImageView
 
     private lateinit var tvMonthTitle: TextView
     private lateinit var btnPrevMonth: TextView
@@ -96,10 +100,7 @@ class MainActivity : Activity() {
     private lateinit var btnNextMonth: TextView
     private lateinit var calendarMonthView: CalendarMonthView
 
-    private lateinit var tvSelectedDateHeader: TextView
     private lateinit var tvSyncStatus: TextView
-    private lateinit var selectedDayEventsContainer: LinearLayout
-    private lateinit var upcomingEventsContainer: LinearLayout
 
     private lateinit var weatherCard: LinearLayout
     private lateinit var tvWeatherLocation: TextView
@@ -115,7 +116,6 @@ class MainActivity : Activity() {
     private lateinit var tvFocusedAppLabel: TextView
 
     private lateinit var allAppsOverlay: LinearLayout
-    private lateinit var btnCloseAllApps: TextView
     private lateinit var rvAllApps: RecyclerView
     private lateinit var allAppsAdapter: AllAppsAdapter
 
@@ -127,6 +127,7 @@ class MainActivity : Activity() {
     private var discoveredCalendars: List<DiscoveredCalendar> = emptyList()
     private var lastSyncedMs: Long = 0L
     private var lastWeatherSyncedMs: Long = 0L
+    private var lastRenderedToday: LocalDate = LocalDate.now()
     private var lastFocusedDockIndex: Int = 0
     private var periodicSyncJob: Job? = null
     private var backInvokedCallback: OnBackInvokedCallback? = null
@@ -147,12 +148,36 @@ class MainActivity : Activity() {
         override fun onReceive(context: Context, intent: Intent) {
             updateClockAndDate()
             updateNetworkLabel()
+            val nowDate = LocalDate.now()
+            if (nowDate != lastRenderedToday) {
+                lastRenderedToday = nowDate
+                if (!isDescendantOf(currentFocus, calendarCard)) {
+                    calendarMonthView.jumpToToday(requestCellFocus = false)
+                } else {
+                    calendarMonthView.setEvents(visibleEvents)
+                }
+                scope.launch { performWeatherSync() }
+            }
         }
     }
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             refreshApps(preserveFocus = false)
+        }
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runOnUiThread { updateNetworkLabel() }
+        }
+
+        override fun onLost(network: Network) {
+            runOnUiThread { updateNetworkLabel() }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            runOnUiThread { updateNetworkLabel() }
         }
     }
 
@@ -222,6 +247,12 @@ class MainActivity : Activity() {
             addDataScheme("package")
         }
         registerReceiver(packageReceiver, pkgFilter)
+
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.registerDefaultNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
     }
 
     override fun onStop() {
@@ -232,6 +263,11 @@ class MainActivity : Activity() {
         }
         try {
             unregisterReceiver(packageReceiver)
+        } catch (_: Exception) {
+        }
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(networkCallback)
         } catch (_: Exception) {
         }
     }
@@ -300,10 +336,8 @@ class MainActivity : Activity() {
         calendarCard = findViewById(R.id.calendarCard)
         tvClock = findViewById(R.id.tvClock)
         tvDate = findViewById(R.id.tvDate)
-        tvNetworkStatus = findViewById(R.id.tvNetworkStatus)
+        ivNetworkStatus = findViewById(R.id.ivNetworkStatus)
         btnCalendarSetup = findViewById(R.id.btnCalendarSetup)
-        btnEditDock = findViewById(R.id.btnEditDock)
-        btnAllApps = findViewById(R.id.btnAllApps)
         btnSystemSettings = findViewById(R.id.btnSystemSettings)
 
         tvMonthTitle = findViewById(R.id.tvMonthTitle)
@@ -312,10 +346,7 @@ class MainActivity : Activity() {
         btnNextMonth = findViewById(R.id.btnNextMonth)
         calendarMonthView = findViewById(R.id.calendarMonthView)
 
-        tvSelectedDateHeader = findViewById(R.id.tvSelectedDateHeader)
         tvSyncStatus = findViewById(R.id.tvSyncStatus)
-        selectedDayEventsContainer = findViewById(R.id.selectedDayEventsContainer)
-        upcomingEventsContainer = findViewById(R.id.upcomingEventsContainer)
 
         weatherCard = findViewById(R.id.weatherCard)
         tvWeatherLocation = findViewById(R.id.tvWeatherLocation)
@@ -336,7 +367,6 @@ class MainActivity : Activity() {
         tvFocusedAppLabel = findViewById(R.id.tvFocusedAppLabel)
 
         allAppsOverlay = findViewById(R.id.allAppsOverlay)
-        btnCloseAllApps = findViewById(R.id.btnCloseAllApps)
         rvAllApps = findViewById(R.id.rvAllApps)
 
         allAppsAdapter = AllAppsAdapter(
@@ -352,25 +382,24 @@ class MainActivity : Activity() {
     }
 
     private fun wireInteractions() {
-        // Top bar deterministic navigation (ends never fall through unintentionally)
-        btnCalendarSetup.nextFocusRightId = R.id.btnEditDock
+        // Top bar deterministic navigation (clean: Calendar/Weather pill + native Gear icon)
         btnCalendarSetup.nextFocusLeftId = R.id.btnCalendarSetup
-        btnCalendarSetup.nextFocusDownId = R.id.btnPrevMonth
+        btnCalendarSetup.nextFocusRightId = R.id.btnSystemSettings
+        btnCalendarSetup.nextFocusDownId = R.id.btnToday
 
-        btnEditDock.nextFocusLeftId = R.id.btnCalendarSetup
-        btnEditDock.nextFocusRightId = R.id.btnAllApps
-        btnEditDock.nextFocusDownId = R.id.btnPrevMonth
-
-        btnAllApps.nextFocusLeftId = R.id.btnEditDock
-        btnAllApps.nextFocusRightId = R.id.btnSystemSettings
-        btnAllApps.nextFocusDownId = R.id.btnToday
-
-        btnSystemSettings.nextFocusLeftId = R.id.btnAllApps
+        btnSystemSettings.nextFocusLeftId = R.id.btnCalendarSetup
         btnSystemSettings.nextFocusRightId = R.id.btnSystemSettings
         btnSystemSettings.nextFocusDownId = R.id.btnNextMonth
 
         // Reset ambient backdrop to calm charcoal when navigating top controls or calendar
         val neutralFocusListener = View.OnFocusChangeListener { v, hasFocus ->
+            if (v === btnSystemSettings) {
+                v.animate()
+                    .scaleX(if (hasFocus) 1.08f else 1.0f)
+                    .scaleY(if (hasFocus) 1.08f else 1.0f)
+                    .setDuration(110L)
+                    .start()
+            }
             if (hasFocus) {
                 ambientBackdrop.resetToNeutral()
                 tvFocusedAppLabel.text = ""
@@ -379,22 +408,19 @@ class MainActivity : Activity() {
                 }
             }
         }
-        listOf(btnCalendarSetup, btnEditDock, btnAllApps, btnSystemSettings, btnPrevMonth, btnToday, btnNextMonth).forEach {
+        listOf(btnCalendarSetup, btnSystemSettings, btnPrevMonth, btnToday, btnNextMonth).forEach {
             it.onFocusChangeListener = neutralFocusListener
         }
 
         btnCalendarSetup.setOnClickListener { openCalendarSetupDialog() }
-        btnEditDock.setOnClickListener { openDockEditorDialog() }
-        btnAllApps.setOnClickListener { openAllApps() }
         btnSystemSettings.setOnClickListener { openSystemSettings() }
-        btnCloseAllApps.setOnClickListener { closeAllApps() }
 
         // Month header controls
         btnPrevMonth.nextFocusUpId = R.id.btnCalendarSetup
         btnPrevMonth.nextFocusRightId = R.id.btnToday
         btnPrevMonth.nextFocusLeftId = R.id.btnPrevMonth
 
-        btnToday.nextFocusUpId = R.id.btnAllApps
+        btnToday.nextFocusUpId = R.id.btnCalendarSetup
         btnToday.nextFocusLeftId = R.id.btnPrevMonth
         btnToday.nextFocusRightId = R.id.btnNextMonth
 
@@ -428,12 +454,11 @@ class MainActivity : Activity() {
         calendarMonthView.onMonthChanged = { ym ->
             tvMonthTitle.text = "${ym.year} 年 ${ym.monthValue} 月"
         }
-        calendarMonthView.onDateSelected = { date ->
+        calendarMonthView.onDateSelected = { _ ->
             if (isDescendantOf(currentFocus, calendarCard)) {
                 ambientBackdrop.resetToNeutral()
                 tvFocusedAppLabel.text = ""
             }
-            renderAgendaForDate(date)
         }
         calendarMonthView.onNavigateUpOut = { btnToday.requestFocus() }
         calendarMonthView.onNavigateDownOut = {
@@ -444,7 +469,15 @@ class MainActivity : Activity() {
             if (prefs.getCalendarSources().none { it.enabled }) {
                 openCalendarSetupDialog()
             } else {
-                renderAgendaForDate(date)
+                val dayEvents = visibleEvents.filter { it.spansDate(date) }
+                val showMemberTag = discoveredCalendars.count { it.id !in prefs.getDisabledCalendarIds() } > 1
+                DayEventsDialog(
+                    context = this,
+                    date = date,
+                    events = dayEvents,
+                    is24Hour = prefs.is24Hour,
+                    showMemberTag = showMemberTag
+                ).show()
             }
         }
     }
@@ -471,8 +504,8 @@ class MainActivity : Activity() {
         dockBand.removeAllViews()
         val count = dockApps.size
         // Adjust tile width subtly when dock holds 7 apps so it always fits comfortably on 16:9
-        val tileW = if (count >= 7) 108 else 122
-        val tileH = if (count >= 7) 62 else 70
+        val tileW = if (count >= 7) 104 else 116
+        val tileH = if (count >= 7) 58 else 64
         val marginPx = AppTileFactory.dp(this, 6)
 
         for (i in dockApps.indices) {
@@ -500,23 +533,31 @@ class MainActivity : Activity() {
                 setMargins(marginPx, 0, marginPx, 0)
             }
 
-            tile.setOnKeyListener { _, keyCode, event ->
+            tile.setOnKeyListener { v, keyCode, event ->
                 if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
                 when (keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP -> {
+                        v.playSoundEffect(SoundEffectConstants.NAVIGATION_UP)
                         calendarMonthView.focusSelectedDate()
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        v.playSoundEffect(SoundEffectConstants.NAVIGATION_DOWN)
                         openAllApps()
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (i > 0) dockBand.getChildAt(i - 1)?.requestFocus()
+                        if (i > 0) {
+                            v.playSoundEffect(SoundEffectConstants.NAVIGATION_LEFT)
+                            dockBand.getChildAt(i - 1)?.requestFocus()
+                        }
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (i < dockApps.lastIndex) dockBand.getChildAt(i + 1)?.requestFocus()
+                        if (i < dockApps.lastIndex) {
+                            v.playSoundEffect(SoundEffectConstants.NAVIGATION_RIGHT)
+                            dockBand.getChildAt(i + 1)?.requestFocus()
+                        }
                         true
                     }
                     KeyEvent.KEYCODE_MENU -> {
@@ -551,7 +592,7 @@ class MainActivity : Activity() {
 
     private fun focusDock(index: Int) {
         if (dockBand.childCount == 0) {
-            btnAllApps.requestFocus()
+            btnCalendarSetup.requestFocus()
             return
         }
         val clamped = index.coerceIn(0, dockBand.childCount - 1)
@@ -695,7 +736,6 @@ class MainActivity : Activity() {
     private fun applyCalendarFilterAndRender() {
         visibleEvents = filterVisibleEvents(allEvents)
         calendarMonthView.setEvents(visibleEvents)
-        renderAgendaForDate(calendarMonthView.getSelectedDate())
     }
 
     private fun showAppActions(app: TvAppInfo) {
@@ -765,7 +805,6 @@ class MainActivity : Activity() {
             visibleEvents = emptyList()
             discoveredCalendars = emptyList()
             calendarMonthView.setEvents(visibleEvents)
-            renderAgendaForDate(calendarMonthView.getSelectedDate())
             renderSyncStatus(fromCache = false, errorMsg = null)
             return 0
         }
@@ -864,11 +903,13 @@ class MainActivity : Activity() {
             row.addView(icon)
 
             val tvRain = TextView(this).apply {
-                text = if (day.rainProb >= 15) "${day.rainProb}%" else ""
+                text = "${day.rainProb}%"
                 fontFeatureSettings = "tnum"
                 gravity = Gravity.END
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                setTextColor(Color.parseColor("#6BA3D6"))
+                setTextColor(
+                    Color.parseColor(if (day.rainProb >= 15) "#6BA3D6" else "#6E7887")
+                )
                 layoutParams = LinearLayout.LayoutParams(dp(28), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = dp(6)
                 }
@@ -950,183 +991,7 @@ class MainActivity : Activity() {
             return
         }
         val t = Instant.ofEpochMilli(lastSyncedMs).atZone(ZoneId.systemDefault()).toLocalTime()
-        tvSyncStatus.text = "已同步 %02d:%02d".format(t.hour, t.minute)
-    }
-
-    private fun renderAgendaForDate(date: LocalDate) {
-        val today = LocalDate.now()
-        val dowStr = chineseWeekday(date.dayOfWeek)
-        val suffix = when (date) {
-            today -> " · 今天"
-            today.plusDays(1) -> " · 明天"
-            else -> ""
-        }
-        tvSelectedDateHeader.text = "${date.monthValue} 月 ${date.dayOfMonth} 日（$dowStr）$suffix"
-
-        // 1. Selected day events
-        selectedDayEventsContainer.removeAllViews()
-        val dayEvents = visibleEvents.filter { it.spansDate(date) }
-        val hasCalendarConfigured = prefs.getCalendarSources().any { it.enabled }
-        val showMemberTag = discoveredCalendars.count { it.id !in prefs.getDisabledCalendarIds() } > 1
-
-        if (dayEvents.isEmpty()) {
-            val emptyTv = TextView(this).apply {
-                text = if (hasCalendarConfigured) {
-                    getString(R.string.label_no_events_today)
-                } else {
-                    getString(R.string.label_no_calendar_hint)
-                }
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                setLineSpacing(dp(4).toFloat(), 1f)
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_muted))
-                setPadding(0, dp(10), 0, 0)
-            }
-            selectedDayEventsContainer.addView(emptyTv)
-        } else {
-            for (ev in dayEvents.take(5)) {
-                selectedDayEventsContainer.addView(buildDayEventRow(ev, showMemberTag))
-            }
-            if (dayEvents.size > 5) {
-                val more = TextView(this).apply {
-                    text = "還有 ${dayEvents.size - 5} 筆行程"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_muted))
-                    setPadding(dp(12), dp(2), 0, 0)
-                }
-                selectedDayEventsContainer.addView(more)
-            }
-        }
-
-        // 2. Upcoming events: always show earliest future events regardless of how far ahead they are
-        upcomingEventsContainer.removeAllViews()
-        val upcomingStart = if (date.isBefore(today)) today else date.plusDays(1)
-        val upcoming = visibleEvents
-            .filter { !it.startDate.isBefore(upcomingStart) }
-            .take(4)
-
-        if (upcoming.isEmpty()) {
-            val none = TextView(this).apply {
-                text = if (hasCalendarConfigured) "目前沒有未來排定行程" else "—"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_dim))
-            }
-            upcomingEventsContainer.addView(none)
-        } else {
-            for (ev in upcoming) {
-                upcomingEventsContainer.addView(buildUpcomingRow(ev, today.year))
-            }
-        }
-    }
-
-    private fun buildDayEventRow(ev: CalendarEvent, showMemberTag: Boolean): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(8)
-            }
-        }
-
-        val bar = View(this).apply {
-            background = GradientDrawable().apply {
-                cornerRadius = dp(2).toFloat()
-                setColor(safeColor(ev.colorHex))
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(3), dp(30)).apply {
-                marginEnd = dp(10)
-            }
-        }
-        row.addView(bar)
-
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val title = TextView(this).apply {
-            text = ev.title
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        col.addView(title)
-
-        val metaParts = mutableListOf(ev.formattedTimeRange(prefs.is24Hour))
-        if (ev.location.isNotBlank()) metaParts.add(ev.location)
-        if (showMemberTag && ev.sourceName.isNotBlank()) metaParts.add(ev.sourceName)
-        val meta = TextView(this).apply {
-            text = metaParts.joinToString(" · ")
-            fontFeatureSettings = "tnum"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        col.addView(meta)
-        row.addView(col)
-        return row
-    }
-
-    private fun buildUpcomingRow(ev: CalendarEvent, currentYear: Int): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(5)
-            }
-        }
-
-        val dateText = if (ev.startDate.year != currentYear) {
-            "${ev.startDate.year}/${ev.startDate.monthValue}/${ev.startDate.dayOfMonth}"
-        } else {
-            "${ev.startDate.monthValue}/${ev.startDate.dayOfMonth} (${chineseWeekday(ev.startDate.dayOfWeek)})"
-        }
-        val dateCol = TextView(this).apply {
-            text = dateText
-            fontFeatureSettings = "tnum"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
-            minWidth = dp(58)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(6)
-            }
-        }
-        row.addView(dateCol)
-
-        val dot = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(safeColor(ev.colorHex))
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(5), dp(5)).apply {
-                marginEnd = dp(6)
-            }
-        }
-        row.addView(dot)
-
-        val title = TextView(this).apply {
-            val timePrefix = if (ev.isAllDay || ev.startTime == null) "" else {
-                "%02d:%02d ".format(ev.startTime.hour, ev.startTime.minute)
-            }
-            text = "$timePrefix${ev.title}"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        row.addView(title)
-        return row
+        tvSyncStatus.text = "上次同步 %02d:%02d".format(t.hour, t.minute)
     }
 
     private fun updateClockAndDate() {
@@ -1140,16 +1005,45 @@ class MainActivity : Activity() {
         tvDate.text = "${nowDate.year} 年 ${nowDate.monthValue} 月 ${nowDate.dayOfMonth} 日 · 星期${chineseWeekday(nowDate.dayOfWeek)}"
     }
 
+    @Suppress("DEPRECATION")
     private fun updateNetworkLabel() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val net = cm?.activeNetwork
         val caps = net?.let { cm.getNetworkCapabilities(it) }
-        tvNetworkStatus.text = when {
-            caps == null -> "未連線"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "有線網路"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-            else -> "已連線"
+        when {
+            caps == null -> ivNetworkStatus.setNetworkState(NetworkStatusIconView.NetworkType.OFFLINE, 0)
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                ivNetworkStatus.setNetworkState(NetworkStatusIconView.NetworkType.ETHERNET, 4)
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
+                val rssi = resolveWifiRssi(caps)
+                ivNetworkStatus.setNetworkState(NetworkStatusIconView.NetworkType.WIFI, rssiToSignalLevel(rssi))
+            }
+            else -> ivNetworkStatus.setNetworkState(NetworkStatusIconView.NetworkType.WIFI, 4)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveWifiRssi(caps: NetworkCapabilities): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val s = caps.signalStrength
+            if (s != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED && s > -127) {
+                return s
+            }
+        }
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wm?.connectionInfo?.rssi ?: -60
+        } catch (_: Exception) {
+            -60
+        }
+    }
+
+    private fun rssiToSignalLevel(rssi: Int): Int = when {
+        rssi <= -100 -> 1
+        rssi >= -55 -> 4
+        rssi >= -67 -> 3
+        rssi >= -78 -> 2
+        else -> 1
     }
 
     private fun chineseWeekday(dow: DayOfWeek): String = when (dow) {

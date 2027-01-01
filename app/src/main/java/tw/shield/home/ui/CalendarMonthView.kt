@@ -21,8 +21,9 @@ import java.time.YearMonth
 import java.time.temporal.TemporalAdjusters
 
 /**
- * Sunday-start 6x7 monthly calendar view designed specifically for Android TV D-Pad navigation.
- * Each cell displays tabular date numerals, up to 3 color dots, and a quiet 1-line event preview.
+ * Full-grid Sunday-start Calendar Widget view for Android TV.
+ * Dynamically adapts between 5 and 6 week rows and displays up to 2 frosted-glow title pills
+ * directly inside each date cell, with "+N" overflow badge and deterministic D-Pad navigation.
  */
 class CalendarMonthView @JvmOverloads constructor(
     context: Context,
@@ -39,15 +40,17 @@ class CalendarMonthView @JvmOverloads constructor(
     private var selectedDate: LocalDate = LocalDate.now()
     private var allEvents: List<CalendarEvent> = emptyList()
     private var showSelectedHighlight: Boolean = false
+    private var activeRowCount: Int = 6
 
+    private val rowLayouts = ArrayList<LinearLayout>(6)
     private val cells = ArrayList<DayCellViews>(42)
     private val cellDates = arrayOfNulls<LocalDate>(42)
 
     private class DayCellViews(
         val container: LinearLayout,
         val dayNumber: TextView,
-        val dotsRow: LinearLayout,
-        val preview: TextView
+        val eventsContainer: LinearLayout,
+        val ellipsisView: TextView
     )
 
     init {
@@ -101,7 +104,8 @@ class CalendarMonthView @JvmOverloads constructor(
     }
 
     private fun focusDate(target: LocalDate) {
-        val idx = cellDates.indexOfFirst { it == target }
+        val activeCellCount = activeRowCount * 7
+        val idx = (0 until activeCellCount).firstOrNull { cellDates[it] == target } ?: -1
         if (idx >= 0) {
             cells[idx].container.requestFocus()
         } else {
@@ -113,15 +117,16 @@ class CalendarMonthView @JvmOverloads constructor(
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
+                bottomMargin = dp(2)
             }
         }
         val labels = arrayOf("日", "一", "二", "三", "四", "五", "六")
         for (i in labels.indices) {
             val tv = TextView(context).apply {
                 text = labels[i]
-                gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                gravity = Gravity.START
+                setPadding(dp(5), 0, 0, 0)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(
                     when (i) {
@@ -151,6 +156,7 @@ class CalendarMonthView @JvmOverloads constructor(
                 cells.add(cell)
                 rowLayout.addView(cell.container)
             }
+            rowLayouts.add(rowLayout)
             addView(rowLayout)
         }
     }
@@ -158,55 +164,53 @@ class CalendarMonthView @JvmOverloads constructor(
     private fun createDayCell(index: Int, row: Int): DayCellViews {
         val container = LinearLayout(context).apply {
             orientation = VERTICAL
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.TOP
             isFocusable = true
             isFocusableInTouchMode = false
             isClickable = true
             background = ContextCompat.getDrawable(context, R.drawable.bg_day_cell)
-            setPadding(dp(4), dp(4), dp(4), dp(3))
+            setPadding(dp(3.5f), dp(1.5f), dp(3.5f), dp(1.0f))
             layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                setMargins(dp(2), dp(2), dp(2), dp(2))
+                val m = dp(1.0f)
+                setMargins(m, m, m, m)
             }
         }
 
         val dayNumber = TextView(context).apply {
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f)
             fontFeatureSettings = "tnum"
             includeFontPadding = false
-            val badgeSize = dp(22)
+            val badgeSize = dp(14f)
             layoutParams = LayoutParams(badgeSize, badgeSize)
         }
 
-        val dotsRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(5)).apply {
-                topMargin = dp(2)
+        val eventsContainer = LinearLayout(context).apply {
+            orientation = VERTICAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                topMargin = dp(1.0f)
             }
         }
 
-        val preview = TextView(context).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
+        val ellipsisView = TextView(context).apply {
+            text = "…"
+            gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
-            setTextColor(Color.parseColor("#B8B8BE"))
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(1)
-            }
+            setTextColor(Color.parseColor("#9AA4B2"))
+            visibility = GONE
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(7f))
         }
 
         container.addView(dayNumber)
-        container.addView(dotsRow)
-        container.addView(preview)
+        container.addView(eventsContainer)
+        container.addView(ellipsisView)
 
         container.setOnFocusChangeListener { v, hasFocus ->
             v.animate()
-                .scaleX(if (hasFocus) 1.05f else 1.0f)
-                .scaleY(if (hasFocus) 1.05f else 1.0f)
-                .setDuration(120L)
+                .scaleX(if (hasFocus) 1.03f else 1.0f)
+                .scaleY(if (hasFocus) 1.03f else 1.0f)
+                .setDuration(110L)
                 .start()
             if (hasFocus) {
                 v.elevation = dp(4).toFloat()
@@ -230,9 +234,10 @@ class CalendarMonthView @JvmOverloads constructor(
             }
         }
 
-        // Deterministic D-Pad navigation across the 6x7 grid and month boundaries
+        // Deterministic D-Pad navigation across the dynamic 5x7 or 6x7 grid and month boundaries
         container.setOnKeyListener { _, keyCode, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            val maxActiveIndex = activeRowCount * 7 - 1
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> {
                     if (row == 0) {
@@ -244,7 +249,7 @@ class CalendarMonthView @JvmOverloads constructor(
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (row == 5) {
+                    if (row >= activeRowCount - 1) {
                         onNavigateDownOut?.invoke()
                         true
                     } else {
@@ -262,10 +267,10 @@ class CalendarMonthView @JvmOverloads constructor(
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (index < 41) {
+                    if (index < maxActiveIndex) {
                         cells[index + 1].container.requestFocus()
                     } else {
-                        val nextDate = (cellDates[41] ?: displayedMonth.atEndOfMonth()).plusDays(1)
+                        val nextDate = (cellDates[maxActiveIndex] ?: displayedMonth.atEndOfMonth()).plusDays(1)
                         showMonth(YearMonth.from(nextDate), selectDate = nextDate, requestCellFocus = true)
                     }
                     true
@@ -282,18 +287,27 @@ class CalendarMonthView @JvmOverloads constructor(
             }
         }
 
-        return DayCellViews(container, dayNumber, dotsRow, preview)
+        return DayCellViews(container, dayNumber, eventsContainer, ellipsisView)
     }
 
     private fun renderMonth() {
         val firstOfMonth = displayedMonth.atDay(1)
-        // Sunday-start grid
+        val lastOfMonth = displayedMonth.atEndOfMonth()
         val gridStart = firstOfMonth.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
-        val gridEnd = gridStart.plusDays(41)
+
+        // Dynamically show 5 rows when the month fits in 5 weeks, 6 rows only when needed
+        val daysCovered = java.time.temporal.ChronoUnit.DAYS.between(gridStart, lastOfMonth).toInt() + 1
+        activeRowCount = if (daysCovered <= 35) 5 else 6
+        for (r in 0 until 6) {
+            rowLayouts[r].visibility = if (r < activeRowCount) VISIBLE else GONE
+        }
+
+        val activeCells = activeRowCount * 7
+        val gridEnd = gridStart.plusDays((activeCells - 1).toLong())
         val today = LocalDate.now()
 
-        // Pre-bucket events per day in this 42-day grid for O(1) cell rendering
-        val eventsByDate = HashMap<LocalDate, MutableList<CalendarEvent>>(42)
+        // Pre-bucket events per day for O(1) cell rendering
+        val eventsByDate = HashMap<LocalDate, MutableList<CalendarEvent>>(activeCells)
         for (ev in allEvents) {
             if (ev.endDate.isBefore(gridStart) || ev.startDate.isAfter(gridEnd)) continue
             var cur = if (ev.startDate.isBefore(gridStart)) gridStart else ev.startDate
@@ -309,14 +323,37 @@ class CalendarMonthView @JvmOverloads constructor(
         val sundayColor = ContextCompat.getColor(context, R.color.text_sunday)
         val saturdayColor = ContextCompat.getColor(context, R.color.text_saturday)
         val todayFg = ContextCompat.getColor(context, R.color.today_fg)
+        val isCompact6Rows = activeRowCount >= 6
 
         for (i in 0 until 42) {
             val date = gridStart.plusDays(i.toLong())
             cellDates[i] = date
+            if (i >= activeCells) continue
+
             val cell = cells[i]
             val inCurrentMonth = YearMonth.from(date) == displayedMonth
             val isToday = date == today
+            val dayEvents = eventsByDate[date].orEmpty()
+            val hasThreeOrMore = dayEvents.size >= 3
+            val hasOverflow = dayEvents.size > 3
 
+            val badgeDp = when {
+                isCompact6Rows && hasOverflow -> 12.5f
+                isCompact6Rows -> 14.0f
+                else -> 16.0f
+            }
+            val badgePx = dp(badgeDp)
+            if (cell.dayNumber.layoutParams.height != badgePx) {
+                cell.dayNumber.layoutParams = LayoutParams(badgePx, badgePx)
+            }
+            cell.dayNumber.setTextSize(
+                TypedValue.COMPLEX_UNIT_SP,
+                when {
+                    isCompact6Rows && hasOverflow -> 9.2f
+                    isCompact6Rows -> 9.8f
+                    else -> 10.6f
+                }
+            )
             cell.dayNumber.text = date.dayOfMonth.toString()
             if (isToday) {
                 cell.dayNumber.background = ContextCompat.getDrawable(context, R.drawable.bg_today_badge)
@@ -335,39 +372,108 @@ class CalendarMonthView @JvmOverloads constructor(
                 )
             }
 
-            // Event dots + short 1-line title preview
-            val dayEvents = eventsByDate[date].orEmpty()
-            cell.dotsRow.removeAllViews()
-            if (dayEvents.isNotEmpty()) {
-                val dotColors = dayEvents.map { it.colorHex }.distinct().take(4)
-                val dotSize = dp(4)
-                for (hex in dotColors) {
-                    val dot = View(context).apply {
-                        val parsedColor = safeParseColor(hex)
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(if (inCurrentMonth) parsedColor else adjustAlpha(parsedColor, 0.35f))
-                        }
-                        layoutParams = LayoutParams(dotSize, dotSize).apply {
-                            setMargins(dp(1), 0, dp(1), 0)
-                        }
-                    }
-                    cell.dotsRow.addView(dot)
-                }
-                cell.preview.text = dayEvents.first().title
-                cell.preview.alpha = if (inCurrentMonth) 0.86f else 0.3f
-                cell.preview.visibility = VISIBLE
+            // Inline frosted-glow event pills (title only, up to 3 per day; "..." row at bottom when > 3)
+            cell.eventsContainer.removeAllViews()
+            val maxPills = 3
+            val shown = dayEvents.take(maxPills)
+            val dense = isCompact6Rows && hasThreeOrMore
+            for (ev in shown) {
+                cell.eventsContainer.addView(
+                    buildEventPill(
+                        ev = ev,
+                        inCurrentMonth = inCurrentMonth,
+                        compact6Rows = isCompact6Rows,
+                        dense = dense,
+                        withEllipsisRow = hasOverflow
+                    )
+                )
+            }
+
+            if (hasOverflow) {
+                cell.ellipsisView.text = "..."
+                cell.ellipsisView.alpha = if (inCurrentMonth) 0.9f else 0.4f
+                cell.ellipsisView.visibility = VISIBLE
             } else {
-                cell.preview.text = ""
-                cell.preview.visibility = INVISIBLE
+                cell.ellipsisView.visibility = GONE
             }
         }
         updateSelectedStates()
     }
 
+    private fun buildEventPill(
+        ev: CalendarEvent,
+        inCurrentMonth: Boolean,
+        compact6Rows: Boolean,
+        dense: Boolean,
+        withEllipsisRow: Boolean
+    ): View {
+        val accent = safeParseColor(ev.colorHex)
+        val pillHeight = dp(
+            when {
+                compact6Rows && withEllipsisRow -> 9.8f
+                dense -> 11.0f
+                compact6Rows -> 12.0f
+                withEllipsisRow -> 12.0f
+                else -> 13.8f
+            }
+        )
+        val textSp = when {
+            compact6Rows && withEllipsisRow -> 7.6f
+            dense -> 8.2f
+            compact6Rows -> 8.6f
+            withEllipsisRow -> 8.6f
+            else -> 9.4f
+        }
+        val gapBottom = dp(if (dense || withEllipsisRow) 1.0f else 1.5f)
+
+        val pill = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            alpha = if (inCurrentMonth) 1f else 0.38f
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3.0f).toFloat()
+                setColor(adjustAlpha(accent, 0.22f))
+            }
+            setPadding(0, 0, dp(3), 0)
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, pillHeight).apply {
+                bottomMargin = gapBottom
+            }
+        }
+
+        val leftBar = View(context).apply {
+            background = GradientDrawable().apply {
+                cornerRadii = floatArrayOf(
+                    dp(3.5f).toFloat(), dp(3.5f).toFloat(),
+                    0f, 0f,
+                    0f, 0f,
+                    dp(3.5f).toFloat(), dp(3.5f).toFloat()
+                )
+                setColor(accent)
+            }
+            layoutParams = LayoutParams(dp(2.5f), LayoutParams.MATCH_PARENT).apply {
+                marginEnd = dp(3.5f)
+            }
+        }
+        pill.addView(leftBar)
+
+        val title = TextView(context).apply {
+            text = ev.title
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp)
+            includeFontPadding = false
+            setTextColor(Color.parseColor("#F0F2F7"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        pill.addView(title)
+
+        return pill
+    }
+
     private fun updateSelectedStates() {
+        val activeCells = activeRowCount * 7
         for (i in 0 until 42) {
-            cells[i].container.isSelected = showSelectedHighlight && (cellDates[i] == selectedDate)
+            cells[i].container.isSelected = showSelectedHighlight && i < activeCells && (cellDates[i] == selectedDate)
         }
     }
 
@@ -375,15 +481,18 @@ class CalendarMonthView @JvmOverloads constructor(
         return try {
             Color.parseColor(hex)
         } catch (_: Exception) {
-            Color.parseColor("#E5E5EA")
+            Color.parseColor("#6BA3D6")
         }
     }
 
     private fun adjustAlpha(color: Int, factor: Float): Int {
-        val alpha = (Color.alpha(color) * factor).toInt().coerceIn(0, 255)
+        val alpha = (255 * factor).toInt().coerceIn(0, 255)
         return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
     }
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+
+    private fun dp(value: Float): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).toInt().coerceAtLeast(1)
 }

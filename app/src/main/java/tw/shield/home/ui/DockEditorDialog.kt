@@ -10,6 +10,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.SoundEffectConstants
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -402,20 +403,27 @@ class DockEditorDialog(
                 }
             }
 
-            holder.itemView.setOnKeyListener { _, keyCode, event ->
+            holder.itemView.setOnKeyListener { v, keyCode, event ->
                 if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
                 val pos = holder.bindingAdapterPosition
                 if (pos == RecyclerView.NO_POSITION) return@setOnKeyListener false
                 when (keyCode) {
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (isPinned) handleMove(rows[pos], -1)
+                        if (isPinned) {
+                            v.playSoundEffect(SoundEffectConstants.NAVIGATION_LEFT)
+                            handleMove(rows[pos], -1)
+                        }
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (isPinned) handleMove(rows[pos], +1)
+                        if (isPinned) {
+                            v.playSoundEffect(SoundEffectConstants.NAVIGATION_RIGHT)
+                            handleMove(rows[pos], +1)
+                        }
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_UP -> {
+                        v.playSoundEffect(SoundEffectConstants.NAVIGATION_UP)
                         if (pos == 0) {
                             btnDone.requestFocus()
                             true
@@ -426,6 +434,7 @@ class DockEditorDialog(
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
                         if (pos < rows.lastIndex) {
+                            v.playSoundEffect(SoundEffectConstants.NAVIGATION_DOWN)
                             focusListPosition(pos + 1)
                         }
                         true

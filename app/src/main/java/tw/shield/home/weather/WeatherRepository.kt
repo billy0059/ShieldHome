@@ -111,6 +111,31 @@ class WeatherRepository(private val context: Context) {
     suspend fun geocodeCity(query: String): WeatherLocation? = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext null
+
+        // 1. Try OpenStreetMap Nominatim first (accurate down to Taiwan districts like "台北市 中正區")
+        try {
+            val encoded = URLEncoder.encode(trimmed, "UTF-8")
+            val body = httpGet(
+                "https://nominatim.openstreetmap.org/search?format=jsonv2&q=$encoded&limit=1&accept-language=zh-TW&addressdetails=1"
+            )
+            val arr = JSONArray(body)
+            if (arr.length() > 0) {
+                val first = arr.getJSONObject(0)
+                val lat = first.getDouble("lat")
+                val lon = first.getDouble("lon")
+                val addr = first.optJSONObject("address")
+                val label = formatDistrictFromAddress(addr) ?: trimmed.replace('臺', '台')
+                return@withContext WeatherLocation(
+                    name = label,
+                    latitude = lat,
+                    longitude = lon,
+                    isAuto = false
+                )
+            }
+        } catch (_: Exception) {
+        }
+
+        // 2. Fallback: Open-Meteo Geocoding
         try {
             val encoded = URLEncoder.encode(trimmed, "UTF-8")
             val body = httpGet(
@@ -134,6 +159,7 @@ class WeatherRepository(private val context: Context) {
     }
 
     private fun detectLocationByIp(): WeatherLocation? {
+        var baseLoc: WeatherLocation? = null
         // 1. Primary: ipwho.is (HTTPS, fast, no key)
         try {
             val json = JSONObject(httpGet("https://ipwho.is/"))
@@ -142,25 +168,76 @@ class WeatherRepository(private val context: Context) {
                 val lat = json.optDouble("latitude", Double.NaN)
                 val lon = json.optDouble("longitude", Double.NaN)
                 if (!lat.isNaN() && !lon.isNaN() && city.isNotBlank()) {
-                    return WeatherLocation(WmoWeather.localizeCityName(city), lat, lon, isAuto = true)
+                    baseLoc = WeatherLocation(WmoWeather.localizeCityName(city), lat, lon, isAuto = true)
                 }
             }
         } catch (_: Exception) {
         }
         // 2. Fallback: ip-api.com
-        try {
-            val json = JSONObject(httpGet("http://ip-api.com/json/?fields=status,city,regionName,lat,lon"))
-            if (json.optString("status") == "success") {
-                val city = json.optString("city").ifBlank { json.optString("regionName") }
-                val lat = json.optDouble("lat", Double.NaN)
-                val lon = json.optDouble("lon", Double.NaN)
-                if (!lat.isNaN() && !lon.isNaN() && city.isNotBlank()) {
-                    return WeatherLocation(WmoWeather.localizeCityName(city), lat, lon, isAuto = true)
+        if (baseLoc == null) {
+            try {
+                val json = JSONObject(httpGet("http://ip-api.com/json/?fields=status,city,regionName,lat,lon"))
+                if (json.optString("status") == "success") {
+                    val city = json.optString("city").ifBlank { json.optString("regionName") }
+                    val lat = json.optDouble("lat", Double.NaN)
+                    val lon = json.optDouble("lon", Double.NaN)
+                    if (!lat.isNaN() && !lon.isNaN() && city.isNotBlank()) {
+                        baseLoc = WeatherLocation(WmoWeather.localizeCityName(city), lat, lon, isAuto = true)
+                    }
                 }
+            } catch (_: Exception) {
             }
+        }
+        if (baseLoc == null) return null
+
+        // Enrich city name with district (e.g., "台北市 中正區") via free reverse geocoding
+        val detailed = reverseGeocodeDistrict(baseLoc.latitude, baseLoc.longitude)
+        return if (!detailed.isNullOrBlank()) baseLoc.copy(name = detailed) else baseLoc
+    }
+
+    private fun reverseGeocodeDistrict(lat: Double, lon: Double): String? {
+        // 1. BigDataCloud free reverse geocode (fast, Traditional Chinese district support)
+        try {
+            val url = "https://api.bigdatacloud.net/data/reverse-geocode-client" +
+                "?latitude=$lat&longitude=$lon&localityLanguage=zh-Hant"
+            val o = JSONObject(httpGet(url))
+            val city = o.optString("city").ifBlank { o.optString("principalSubdivision") }.trim().replace('臺', '台')
+            val district = o.optString("locality").trim().replace('臺', '台')
+            if (city.isNotBlank() && district.isNotBlank() && district != city) {
+                return "$city $district"
+            }
+            if (city.isNotBlank()) return city
+        } catch (_: Exception) {
+        }
+        // 2. Fallback: OpenStreetMap Nominatim
+        try {
+            val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lon&accept-language=zh-TW"
+            val o = JSONObject(httpGet(url))
+            return formatDistrictFromAddress(o.optJSONObject("address"))
         } catch (_: Exception) {
         }
         return null
+    }
+
+    private fun formatDistrictFromAddress(addr: JSONObject?): String? {
+        if (addr == null) return null
+        val city = addr.optString("city")
+            .ifBlank { addr.optString("county") }
+            .ifBlank { addr.optString("state") }
+            .trim()
+            .replace('臺', '台')
+        val district = addr.optString("suburb")
+            .ifBlank { addr.optString("city_district") }
+            .ifBlank { addr.optString("town") }
+            .ifBlank { addr.optString("district") }
+            .trim()
+            .replace('臺', '台')
+        return when {
+            city.isNotBlank() && district.isNotBlank() && district != city -> "$city $district"
+            city.isNotBlank() -> city
+            district.isNotBlank() -> district
+            else -> null
+        }
     }
 
     private fun httpGet(urlStr: String): String {

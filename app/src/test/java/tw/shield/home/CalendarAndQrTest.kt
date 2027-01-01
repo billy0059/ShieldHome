@@ -257,6 +257,40 @@ class CalendarAndQrTest {
     }
 
     @Test
+    fun timedEventEndingAtMidnightDoesNotSpillIntoNextDay() {
+        val json = """
+            {
+              "version": 2,
+              "events": [
+                {
+                  "id": "late-1",
+                  "calendarId": "me@gmail.com",
+                  "calendarName": "Me",
+                  "title": "Test",
+                  "start": "2027-01-10T23:00:00+08:00",
+                  "end": "2027-01-11T00:00:00+08:00",
+                  "allDay": false
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val events = JsonCalendarParser.parse(
+            jsonContent = json,
+            source = source,
+            windowStart = LocalDate.of(2027, 1, 1),
+            windowEnd = LocalDate.of(2027, 1, 31),
+            displayZone = taipei
+        )
+
+        assertEquals(1, events.size)
+        assertEquals(LocalDate.of(2027, 1, 10), events[0].startDate)
+        assertEquals(LocalDate.of(2027, 1, 10), events[0].endDate)
+        assertTrue(events[0].spansDate(LocalDate.of(2027, 1, 10)))
+        assertFalse(events[0].spansDate(LocalDate.of(2027, 1, 11)))
+    }
+
+    @Test
     fun generatesValidQrMatrixForLanUrl() {
         val matrix = QrCodeGenerator.encodeMatrix("http://192.168.1.105:8787")
         val n = matrix.size

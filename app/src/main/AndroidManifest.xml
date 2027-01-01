@@ -8,9 +8,10 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
-    <!-- Only used to sync user-configured Google Calendar .ics/JSON feeds and on-demand LAN setup -->
+    <!-- Only used to sync user-configured Google Calendar .ics/JSON feeds, weather, and Wi-Fi signal icon -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <!-- Required on Android 11+ (Shield TV Pro 2019) to discover installed TV & sideloaded apps -->
     <queries>
@@ -52,6 +53,21 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Native Android TV / Google TV Calendar + Weather Screensaver (DreamService) -->
+        <service
+            android:name=".screensaver.CalendarDreamService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.dream"
+                android:resource="@xml/dream_info" />
+        </service>
 
     </application>
 </manifest>

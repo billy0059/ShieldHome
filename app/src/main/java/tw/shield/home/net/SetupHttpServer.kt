@@ -467,7 +467,7 @@ class SetupHttpServer(
       <input type="checkbox" id="weatherAuto" onchange="toggleWeatherCityInput()">
     </label>
     <div id="weatherCityWrap" style="margin-top:8px;">
-      <input type="text" id="weatherCity" placeholder="輸入城市名稱（例如：台北市、新竹市、台中市、高雄、Tokyo）">
+      <input type="text" id="weatherCity" placeholder="輸入城市或行政區（例如：台北市 中正區、新北市 板橋區、新竹市 東區）">
       <div class="row" style="margin-top:8px;margin-bottom:0;">
         <button class="btn" type="button" onclick="pickCity('台北市')">台北</button>
         <button class="btn" type="button" onclick="pickCity('新北市')">新北</button>

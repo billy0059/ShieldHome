@@ -9,6 +9,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.SoundEffectConstants
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -245,17 +246,21 @@ class CalendarFilterDialog(
                 }
             }
 
-            holder.itemView.setOnKeyListener { _, keyCode, event ->
+            holder.itemView.setOnKeyListener { v, keyCode, event ->
                 if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
                 val pos = holder.bindingAdapterPosition
                 if (pos == RecyclerView.NO_POSITION) return@setOnKeyListener false
                 when (keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP -> {
+                        v.playSoundEffect(SoundEffectConstants.NAVIGATION_UP)
                         if (pos == 0) btnDone.requestFocus() else focusRow(pos - 1)
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (pos < calendars.lastIndex) focusRow(pos + 1)
+                        if (pos < calendars.lastIndex) {
+                            v.playSoundEffect(SoundEffectConstants.NAVIGATION_DOWN)
+                            focusRow(pos + 1)
+                        }
                         true
                     }
                     else -> false

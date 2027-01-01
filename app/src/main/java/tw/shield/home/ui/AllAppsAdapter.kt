@@ -8,6 +8,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.SoundEffectConstants
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -150,13 +151,14 @@ class AllAppsAdapter(
             }
         }
 
-        root.setOnKeyListener { _, keyCode, event ->
+        root.setOnKeyListener { v, keyCode, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
             val pos = holder.bindingAdapterPosition
             if (pos == RecyclerView.NO_POSITION) return@setOnKeyListener false
             val count = items.size
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> {
+                    v.playSoundEffect(SoundEffectConstants.NAVIGATION_UP)
                     if (pos < spanCount) {
                         onNavigateUpOut()
                     } else {
@@ -167,18 +169,21 @@ class AllAppsAdapter(
                 KeyEvent.KEYCODE_DPAD_DOWN -> {
                     val nextRowStart = (pos / spanCount + 1) * spanCount
                     if (nextRowStart < count) {
+                        v.playSoundEffect(SoundEffectConstants.NAVIGATION_DOWN)
                         onNavigateToPosition((pos + spanCount).coerceAtMost(count - 1))
                     }
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (pos % spanCount > 0) {
+                        v.playSoundEffect(SoundEffectConstants.NAVIGATION_LEFT)
                         onNavigateToPosition(pos - 1)
                     }
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     if (pos % spanCount < spanCount - 1 && pos + 1 < count) {
+                        v.playSoundEffect(SoundEffectConstants.NAVIGATION_RIGHT)
                         onNavigateToPosition(pos + 1)
                     }
                     true

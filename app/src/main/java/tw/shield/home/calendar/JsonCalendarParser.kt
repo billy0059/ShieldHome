@@ -91,10 +91,10 @@ object JsonCalendarParser {
             val (startDate, startTime) = parseIso(startRaw, allDay, displayZone) ?: continue
             val (rawEndDate, endTime) = parseIso(endRaw, allDay, displayZone) ?: (startDate to startTime)
 
-            val endDate = if (allDay && rawEndDate.isAfter(startDate)) {
-                rawEndDate.minusDays(1)
-            } else {
-                rawEndDate
+            val endDate = when {
+                allDay && rawEndDate.isAfter(startDate) -> rawEndDate.minusDays(1)
+                !allDay && endTime == LocalTime.MIDNIGHT && rawEndDate.isAfter(startDate) -> rawEndDate.minusDays(1)
+                else -> rawEndDate
             }
 
             if (!endDate.isBefore(windowStart)) {
