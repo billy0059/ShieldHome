@@ -205,9 +205,14 @@ class CalendarRepository(private val context: Context) {
                 put("calendars", calArr)
                 put("events", arr)
             }
+            val contentKey = "${calArr}|${arr}"
+            if (contentKey == lastSavedContentKey && cacheFile.exists()) return
             cacheFile.writeText(root.toString(), Charsets.UTF_8)
+            lastSavedContentKey = contentKey
         } catch (_: Exception) {
             // Ignore cache write errors
         }
     }
+
+    private var lastSavedContentKey: String? = null
 }

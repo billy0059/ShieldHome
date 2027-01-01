@@ -163,6 +163,7 @@ class MainActivity : Activity() {
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            appRepo.invalidateCache()
             refreshApps(preserveFocus = false)
         }
     }
@@ -205,28 +206,31 @@ class MainActivity : Activity() {
         updateClockAndDate()
         updateNetworkLabel()
 
-        // Instant cached calendar & weather render before network calls
-        val cached = calendarRepo.loadCached()
-        allEvents = cached.events
-        discoveredCalendars = cached.calendars
-        lastSyncedMs = cached.syncedAtEpochMs
-        visibleEvents = filterVisibleEvents(allEvents)
-        calendarMonthView.setEvents(visibleEvents)
+        // Render empty current month immediately so first frame draws with zero main-thread disk I/O
         calendarMonthView.setSelectionHighlightVisible(false)
         calendarMonthView.jumpToToday(requestCellFocus = false)
-        renderSyncStatus(fromCache = true, errorMsg = null)
-
-        weatherRepo.loadCached()?.let {
-            lastWeatherSyncedMs = it.updatedAtEpochMs
-            renderWeather(it)
-        }
 
         // Load apps and land initial focus on Dock #0 so pressing OK opens favorite app immediately
         refreshApps(preserveFocus = false, requestInitialDockFocus = true)
 
-        // Kick off fresh calendar & weather sync in background
-        scope.launch { performCalendarSync() }
-        scope.launch { performWeatherSync() }
+        // Load disk caches off the main thread, then kick off fresh background sync
+        scope.launch {
+            val cached = withContext(Dispatchers.IO) { calendarRepo.loadCached() }
+            allEvents = cached.events
+            discoveredCalendars = cached.calendars
+            lastSyncedMs = cached.syncedAtEpochMs
+            applyCalendarFilterAndRender()
+            renderSyncStatus(fromCache = true, errorMsg = null)
+            performCalendarSync()
+        }
+        scope.launch {
+            val cachedWeather = withContext(Dispatchers.IO) { weatherRepo.loadCached() }
+            if (cachedWeather != null) {
+                lastWeatherSyncedMs = cachedWeather.updatedAtEpochMs
+                renderWeather(cachedWeather)
+            }
+            performWeatherSync()
+        }
         startPeriodicSync()
     }
 
@@ -810,10 +814,13 @@ class MainActivity : Activity() {
         }
         tvSyncStatus.text = getString(R.string.label_syncing)
         val result = calendarRepo.sync(sources)
+        val changed = result.events != allEvents || result.calendars != discoveredCalendars
         allEvents = result.events
         discoveredCalendars = result.calendars
         lastSyncedMs = result.syncedAtEpochMs
-        applyCalendarFilterAndRender()
+        if (changed) {
+            applyCalendarFilterAndRender()
+        }
         renderSyncStatus(fromCache = result.fromCache, errorMsg = result.errors.firstOrNull())
         return visibleEvents.size
     }

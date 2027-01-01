@@ -36,11 +36,18 @@ class CalendarMonthView @JvmOverloads constructor(
     var onNavigateDownOut: (() -> Unit)? = null
     var onDateActivated: ((LocalDate) -> Unit)? = null
 
+    companion object {
+        private val TF_MEDIUM: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        private val TF_BOLD: Typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        private val TF_REGULAR: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    }
+
     private var displayedMonth: YearMonth = YearMonth.now()
     private var selectedDate: LocalDate = LocalDate.now()
     private var allEvents: List<CalendarEvent> = emptyList()
     private var showSelectedHighlight: Boolean = false
     private var activeRowCount: Int = 6
+    private var hasRenderedOnce: Boolean = false
 
     private val rowLayouts = ArrayList<LinearLayout>(6)
     private val cells = ArrayList<DayCellViews>(42)
@@ -73,6 +80,7 @@ class CalendarMonthView @JvmOverloads constructor(
     }
 
     fun setEvents(events: List<CalendarEvent>) {
+        if (hasRenderedOnce && events == allEvents) return
         allEvents = events
         renderMonth()
     }
@@ -127,7 +135,7 @@ class CalendarMonthView @JvmOverloads constructor(
                 gravity = Gravity.START
                 setPadding(dp(5), 0, 0, 0)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = TF_MEDIUM
                 setTextColor(
                     when (i) {
                         0 -> ContextCompat.getColor(context, R.color.text_sunday)
@@ -291,6 +299,7 @@ class CalendarMonthView @JvmOverloads constructor(
     }
 
     private fun renderMonth() {
+        hasRenderedOnce = true
         val firstOfMonth = displayedMonth.atDay(1)
         val lastOfMonth = displayedMonth.atEndOfMonth()
         val gridStart = firstOfMonth.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
@@ -358,10 +367,10 @@ class CalendarMonthView @JvmOverloads constructor(
             if (isToday) {
                 cell.dayNumber.background = ContextCompat.getDrawable(context, R.drawable.bg_today_badge)
                 cell.dayNumber.setTextColor(todayFg)
-                cell.dayNumber.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                cell.dayNumber.typeface = TF_BOLD
             } else {
                 cell.dayNumber.background = null
-                cell.dayNumber.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                cell.dayNumber.typeface = TF_REGULAR
                 cell.dayNumber.setTextColor(
                     when {
                         !inCurrentMonth -> dimColor

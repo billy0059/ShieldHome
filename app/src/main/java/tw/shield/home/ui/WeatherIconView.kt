@@ -1,6 +1,7 @@
 package tw.shield.home.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -35,20 +36,61 @@ class WeatherIconView @JvmOverloads constructor(
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    private val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+    }
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val boltPath = Path()
     private val starPath = Path()
     private val rect = RectF()
+    private val layerBounds = RectF()
+
+    private var cachedBitmap: Bitmap? = null
+    private var cacheDirty = true
 
     fun setWeather(weatherCode: Int, isDay: Boolean = true) {
-        this.kind = WmoWeather.kindOf(weatherCode)
-        this.isDay = isDay
-        invalidate()
+        val newKind = WmoWeather.kindOf(weatherCode)
+        if (this.kind != newKind || this.isDay != isDay) {
+            this.kind = newKind
+            this.isDay = isDay
+            cacheDirty = true
+            invalidate()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw || h != oldh) {
+            cacheDirty = true
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        cachedBitmap?.recycle()
+        cachedBitmap = null
+        cacheDirty = true
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
+
+        var bmp = cachedBitmap
+        if (cacheDirty || bmp == null || bmp.isRecycled || bmp.width != w || bmp.height != h) {
+            bmp?.recycle()
+            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            renderVector(c, w.toFloat(), h.toFloat())
+            cachedBitmap = bmp
+            cacheDirty = false
+        }
+        canvas.drawBitmap(bmp, 0f, 0f, bitmapPaint)
+    }
+
+    private fun renderVector(canvas: Canvas, w: Float, h: Float) {
         val s = min(w, h)
         if (s <= 0f) return
 
@@ -149,8 +191,8 @@ class WeatherIconView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, r * 1.75f, fillPaint)
         fillPaint.shader = null
 
-        // Crescent using saveLayer + SRC_OUT mask
-        val layerBounds = RectF(cx - r * 1.2f, cy - r * 1.2f, cx + r * 1.2f, cy + r * 1.2f)
+        // Crescent using saveLayer + CLEAR mask
+        layerBounds.set(cx - r * 1.2f, cy - r * 1.2f, cx + r * 1.2f, cy + r * 1.2f)
         val saveCount = canvas.saveLayer(layerBounds, null)
         fillPaint.shader = LinearGradient(
             cx - r, cy - r, cx + r, cy + r,
@@ -161,10 +203,7 @@ class WeatherIconView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, r, fillPaint)
         fillPaint.shader = null
 
-        val eraser = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
-        }
-        canvas.drawCircle(cx + r * 0.44f, cy - r * 0.24f, r * 0.84f, eraser)
+        canvas.drawCircle(cx + r * 0.44f, cy - r * 0.24f, r * 0.84f, eraserPaint)
         canvas.restoreToCount(saveCount)
 
         // Two delicate stars

@@ -26,10 +26,18 @@ data class TvAppInfo(
 )
 
 /**
- * Discovers installed Android TV (LEANBACK_LAUNCHER) and optional sideloaded apps,
- * loading banners at xhdpi+ density so tiles stay razor sharp when focused.
+ * Discovers installed Android TV (LEANBACK_LAUNCHER) and optional sideloaded apps.
+ * Caps decoded banner bitmaps to 320x180 (exact 1080p tile resolution), skips loading redundant
+ * icons when a banner is present, recycles temporary Palette bitmaps, and caches results in-memory
+ * to minimize Native Heap consumption.
  */
 class AppRepository(private val context: Context) {
+
+    companion object {
+        private const val MAX_BANNER_W = 320
+        private const val MAX_BANNER_H = 180
+        private const val MAX_ICON_SIZE = 128
+    }
 
     private val preferredDefaults = listOf(
         "com.teamsmart.videomanager.tv",   // SmartTube
@@ -47,6 +55,11 @@ class AppRepository(private val context: Context) {
     )
 
     private val ambientCache = mutableMapOf<String, Int>()
+    private val infoCache = mutableMapOf<String, TvAppInfo>()
+
+    fun invalidateCache() {
+        infoCache.clear()
+    }
 
     suspend fun loadInstalledApps(includeMobileApps: Boolean): List<TvAppInfo> = withContext(Dispatchers.IO) {
         val pm = context.packageManager
@@ -59,7 +72,7 @@ class AppRepository(private val context: Context) {
         for (ri in tvList) {
             val pkg = ri.activityInfo.packageName
             if (pkg == selfPkg || seen.containsKey(pkg)) continue
-            seen[pkg] = buildAppInfo(pm, ri, isLeanback = true)
+            seen[pkg] = infoCache.getOrPut(pkg) { buildAppInfo(pm, ri, isLeanback = true) }
         }
 
         // 2. Optional sideloaded phone/tablet apps
@@ -69,9 +82,12 @@ class AppRepository(private val context: Context) {
             for (ri in mobileList) {
                 val pkg = ri.activityInfo.packageName
                 if (pkg == selfPkg || seen.containsKey(pkg)) continue
-                seen[pkg] = buildAppInfo(pm, ri, isLeanback = false)
+                seen[pkg] = infoCache.getOrPut(pkg) { buildAppInfo(pm, ri, isLeanback = false) }
             }
         }
+
+        // Prune uninstalled packages from cache
+        infoCache.keys.retainAll(seen.keys)
 
         seen.values.sortedBy { it.label.lowercase() }
     }
@@ -82,7 +98,6 @@ class AppRepository(private val context: Context) {
             val resolved = savedDock.mapNotNull { byPkg[it] }
             if (resolved.isNotEmpty()) return resolved.take(7)
         }
-        // Smart initial dock: pick recognizable streaming apps first, then fill up to 6
         val defaults = mutableListOf<TvAppInfo>()
         for (pkg in preferredDefaults) {
             byPkg[pkg]?.let { defaults.add(it) }
@@ -120,10 +135,15 @@ class AppRepository(private val context: Context) {
     private fun buildAppInfo(pm: PackageManager, ri: ResolveInfo, isLeanback: Boolean): TvAppInfo {
         val pkg = ri.activityInfo.packageName
         val label = ri.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: pkg
-        val banner = loadHighResBanner(pm, ri)
-        val icon = try {
-            ri.loadIcon(pm)
-        } catch (_: Exception) {
+        val banner = loadCappedBanner(pm, ri)
+        // Skip decoding icon completely when a banner exists (saves significant Native Heap!)
+        val icon = if (banner == null) {
+            try {
+                capDrawable(ri.loadIcon(pm), MAX_ICON_SIZE, MAX_ICON_SIZE)
+            } catch (_: Exception) {
+                null
+            }
+        } else {
             null
         }
         val ambient = ambientCache.getOrPut(pkg) { extractMutedAmbientColor(banner ?: icon) }
@@ -138,37 +158,55 @@ class AppRepository(private val context: Context) {
         )
     }
 
-    private fun loadHighResBanner(pm: PackageManager, ri: ResolveInfo): Drawable? {
-        val bannerRes = ri.activityInfo.banner.takeIf { it != 0 }
-            ?: ri.activityInfo.applicationInfo.banner.takeIf { it != 0 }
-        if (bannerRes != null) {
+    private fun loadCappedBanner(pm: PackageManager, ri: ResolveInfo): Drawable? {
+        val raw = run {
+            val bannerRes = ri.activityInfo.banner.takeIf { it != 0 }
+                ?: ri.activityInfo.applicationInfo.banner.takeIf { it != 0 }
+            if (bannerRes != null) {
+                try {
+                    val res = pm.getResourcesForApplication(ri.activityInfo.applicationInfo)
+                    val d = res.getDrawableForDensity(bannerRes, DisplayMetrics.DENSITY_XHIGH, null)
+                    if (d != null) return@run d
+                } catch (_: Exception) {
+                }
+            }
             try {
-                val res = pm.getResourcesForApplication(ri.activityInfo.applicationInfo)
-                val d = res.getDrawableForDensity(bannerRes, DisplayMetrics.DENSITY_XHIGH, null)
-                if (d != null) return d
+                ri.activityInfo.loadBanner(pm)
             } catch (_: Exception) {
-                // fallback below
+                null
+            }
+        } ?: return null
+
+        return capDrawable(raw, MAX_BANNER_W, MAX_BANNER_H)
+    }
+
+    private fun capDrawable(d: Drawable, maxW: Int, maxH: Int): Drawable {
+        if (d is BitmapDrawable) {
+            val bmp = d.bitmap
+            if (bmp != null && !bmp.isRecycled && (bmp.width > maxW || bmp.height > maxH)) {
+                val scale = minOf(maxW.toFloat() / bmp.width, maxH.toFloat() / bmp.height)
+                val tw = (bmp.width * scale).toInt().coerceAtLeast(1)
+                val th = (bmp.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(bmp, tw, th, true)
+                return BitmapDrawable(context.resources, scaled)
             }
         }
-        return try {
-            ri.activityInfo.loadBanner(pm)
-        } catch (_: Exception) {
-            null
-        }
+        return d
     }
 
     private fun extractMutedAmbientColor(drawable: Drawable?): Int {
         val defaultTint = Color.rgb(28, 32, 38)
         if (drawable == null) return defaultTint
+        var tempBmp: Bitmap? = null
         return try {
-            val bmp = drawableToSmallBitmap(drawable)
+            val (bmp, ownsBitmap) = drawableToSmallBitmap(drawable)
+            if (ownsBitmap) tempBmp = bmp
             val palette = Palette.from(bmp).maximumColorCount(8).generate()
             val raw = palette.getDarkMutedColor(
                 palette.getMutedColor(
                     palette.getDominantColor(defaultTint)
                 )
             )
-            // Keep saturation and luminance restrained like CleanYourTV default theme
             val hsv = FloatArray(3)
             Color.colorToHSV(raw, hsv)
             hsv[1] = hsv[1].coerceAtMost(0.42f)
@@ -176,17 +214,21 @@ class AppRepository(private val context: Context) {
             Color.HSVToColor(hsv)
         } catch (_: Exception) {
             defaultTint
+        } finally {
+            tempBmp?.recycle()
         }
     }
 
-    private fun drawableToSmallBitmap(d: Drawable): Bitmap {
+    private fun drawableToSmallBitmap(d: Drawable): Pair<Bitmap, Boolean> {
         if (d is BitmapDrawable && d.bitmap != null && !d.bitmap.isRecycled) {
-            return Bitmap.createScaledBitmap(d.bitmap, 48, 27, true)
+            val src = d.bitmap
+            val scaled = Bitmap.createScaledBitmap(src, 48, 27, true)
+            return scaled to (scaled !== src)
         }
         val bmp = Bitmap.createBitmap(48, 27, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         d.setBounds(0, 0, canvas.width, canvas.height)
         d.draw(canvas)
-        return bmp
+        return bmp to true
     }
 }

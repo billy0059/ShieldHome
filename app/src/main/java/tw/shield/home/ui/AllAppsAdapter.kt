@@ -34,6 +34,11 @@ class AllAppsAdapter(
     private val onNavigateUpOut: () -> Unit
 ) : RecyclerView.Adapter<AllAppsAdapter.Holder>() {
 
+    companion object {
+        private val TF_BOLD: Typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        private val TF_REGULAR: Typeface = Typeface.DEFAULT
+    }
+
     private var items: List<TvAppInfo> = emptyList()
 
     init {
@@ -129,7 +134,26 @@ class AllAppsAdapter(
         root.addView(focusFrame)
         root.addView(label)
 
-        val holder = Holder(root, focusFrame, cardWrap, imageView, ring, label)
+        val focusedFrameBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 15f * density
+            setColor(Color.parseColor("#FF000000"))
+            setStroke((2.5f * density).toInt().coerceAtLeast(2), Color.parseColor("#FF6BA3D6"))
+        }
+        val focusedRingBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 12f * density
+            setColor(Color.TRANSPARENT)
+            setStroke((1.5f * density).toInt().coerceAtLeast(1), Color.parseColor("#CCFFFFFF"))
+        }
+        val unfocusedRingBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 12f * density
+            setColor(Color.TRANSPARENT)
+            setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#1AFFFFFF"))
+        }
+
+        val holder = Holder(root, focusFrame, cardWrap, imageView, ring, label, focusedFrameBg, focusedRingBg, unfocusedRingBg)
 
         root.setOnFocusChangeListener { _, hasFocus ->
             applyFocusVisuals(holder, hasFocus, animate = true)
@@ -238,29 +262,8 @@ class AllAppsAdapter(
         }
 
         holder.focusFrame.elevation = if (focused) 10f * density else 0f
-        holder.focusFrame.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 15f * density
-            if (focused) {
-                // High-contrast outer frame visible on both dark and pure-white app banners
-                setColor(Color.parseColor("#FF000000"))
-                setStroke((2.5f * density).toInt().coerceAtLeast(2), Color.parseColor("#FF6BA3D6"))
-            } else {
-                setColor(Color.TRANSPARENT)
-                setStroke(0, Color.TRANSPARENT)
-            }
-        }
-        holder.ring.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 12f * density
-            if (focused) {
-                setColor(Color.TRANSPARENT)
-                setStroke((1.5f * density).toInt().coerceAtLeast(1), Color.parseColor("#CCFFFFFF"))
-            } else {
-                setColor(Color.TRANSPARENT)
-                setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#1AFFFFFF"))
-            }
-        }
+        holder.focusFrame.background = if (focused) holder.focusedFrameBg else null
+        holder.ring.background = if (focused) holder.focusedRingBg else holder.unfocusedRingBg
 
         holder.label.setTextColor(
             ContextCompat.getColor(
@@ -268,11 +271,7 @@ class AllAppsAdapter(
                 if (focused) R.color.text_primary else R.color.text_secondary
             )
         )
-        holder.label.typeface = if (focused) {
-            Typeface.create("sans-serif-medium", Typeface.BOLD)
-        } else {
-            Typeface.DEFAULT
-        }
+        holder.label.typeface = if (focused) TF_BOLD else TF_REGULAR
     }
 
     class Holder(
@@ -281,6 +280,9 @@ class AllAppsAdapter(
         val cardWrap: FrameLayout,
         val imageView: ImageView,
         val ring: View,
-        val label: TextView
+        val label: TextView,
+        val focusedFrameBg: GradientDrawable,
+        val focusedRingBg: GradientDrawable,
+        val unfocusedRingBg: GradientDrawable
     ) : RecyclerView.ViewHolder(root)
 }

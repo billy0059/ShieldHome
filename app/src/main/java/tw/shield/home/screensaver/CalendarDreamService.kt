@@ -147,12 +147,19 @@ class CalendarDreamService : DreamService() {
         rotateJob?.cancel()
         dreamScope?.cancel()
         dreamScope = null
+        if (::standbyPage.isInitialized) standbyPage.animate().cancel()
+        if (::monthPage.isInitialized) monthPage.animate().cancel()
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         dreamScope?.cancel()
         dreamScope = null
+        visibleEvents = emptyList()
+        discoveredCalendars = emptyList()
+        if (::todayEventsContainer.isInitialized) todayEventsContainer.removeAllViews()
+        if (::upcomingContainer.isInitialized) upcomingContainer.removeAllViews()
+        if (::monthCalendarView.isInitialized) monthCalendarView.setEvents(emptyList())
     }
 
     private fun bindViews() {
