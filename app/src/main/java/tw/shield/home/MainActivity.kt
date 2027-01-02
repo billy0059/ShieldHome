@@ -154,12 +154,16 @@ class MainActivity : Activity() {
 
     private val globalFocusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
         if (newFocus == null) return@OnGlobalFocusChangeListener
-        if (isDescendantOf(newFocus, calendarCard)) {
+        val insideCalendarInner = isDescendantOf(newFocus, calendarCard) && newFocus !== calendarCard
+        if (insideCalendarInner) {
             calendarMonthView.setSelectionHighlightVisible(true)
             ambientBackdrop.resetToNeutral()
             tvFocusedAppLabel.text = ""
         } else {
             calendarMonthView.setSelectionHighlightVisible(false)
+            if (calendarCard.descendantFocusability != ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                lockCalendarToCardLevel()
+            }
             resetCalendarToTodayIfNeeded()
         }
     }
@@ -174,7 +178,8 @@ class MainActivity : Activity() {
             val nowDate = LocalDate.now()
             if (nowDate != lastRenderedToday) {
                 lastRenderedToday = nowDate
-                if (!isDescendantOf(currentFocus, calendarCard)) {
+                val insideCalendarInner = isDescendantOf(currentFocus, calendarCard) && currentFocus !== calendarCard
+                if (!insideCalendarInner) {
                     calendarMonthView.jumpToToday(requestCellFocus = false)
                 } else {
                     calendarMonthView.setEvents(visibleEvents)
@@ -231,6 +236,7 @@ class MainActivity : Activity() {
         updateNetworkLabel()
 
         // Render empty current month immediately so first frame draws with zero main-thread disk I/O
+        lockCalendarToCardLevel()
         calendarMonthView.setSelectionHighlightVisible(false)
         calendarMonthView.jumpToToday(requestCellFocus = false)
 
@@ -349,6 +355,7 @@ class MainActivity : Activity() {
         }
         window.decorView.viewTreeObserver.removeOnGlobalFocusChangeListener(globalFocusListener)
         dismissActiveDialog()
+        calendarCard.animate().cancel()
         familyBoardContainer.animate().cancel()
         familyBoardCard.animate().cancel()
         periodicSyncJob?.cancel()
@@ -386,12 +393,25 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun lockCalendarToCardLevel() {
+        calendarCard.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        calendarCard.isFocusable = true
+    }
+
+    private fun enterCalendarInnerFocus() {
+        calendarCard.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        calendarMonthView.setSelectionHighlightVisible(true)
+        calendarMonthView.focusSelectedDate()
+        calendarCard.isFocusable = false
+    }
+
     private fun returnToDefaultDockState() {
         dismissActiveDialog()
         if (allAppsOverlay.visibility == View.VISIBLE) {
             closeAllApps()
             return
         }
+        lockCalendarToCardLevel()
         calendarMonthView.setSelectionHighlightVisible(false)
         resetCalendarToTodayIfNeeded()
         focusDock(lastFocusedDockIndex)
@@ -482,21 +502,56 @@ class MainActivity : Activity() {
                     .setDuration(120L)
                     .start()
                 v.elevation = if (hasFocus) dp(6).toFloat() else 0f
+            } else if (v === calendarCard) {
+                v.animate()
+                    .scaleX(if (hasFocus) 1.01f else 1.0f)
+                    .scaleY(if (hasFocus) 1.01f else 1.0f)
+                    .setDuration(120L)
+                    .start()
+                v.elevation = if (hasFocus) dp(6).toFloat() else 0f
             }
             if (hasFocus) {
                 ambientBackdrop.resetToNeutral()
                 tvFocusedAppLabel.text = ""
-                if (!isDescendantOf(v, calendarCard)) {
+                if (!isDescendantOf(v, calendarCard) || v === calendarCard) {
                     resetCalendarToTodayIfNeeded()
                 }
             }
         }
-        listOf(btnCalendarSetup, btnSystemSettings, btnPrevMonth, btnToday, btnNextMonth, familyBoardCard).forEach {
+        listOf(btnCalendarSetup, btnSystemSettings, btnPrevMonth, btnToday, btnNextMonth, familyBoardCard, calendarCard).forEach {
             it.onFocusChangeListener = neutralFocusListener
         }
 
         btnCalendarSetup.setOnClickListener { openCalendarSetupDialog() }
         btnSystemSettings.setOnClickListener { openSystemSettings() }
+        calendarCard.setOnClickListener {
+            enterCalendarInnerFocus()
+        }
+        calendarCard.setOnKeyListener { v, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            if (calendarCard.descendantFocusability != ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                return@setOnKeyListener false
+            }
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    v.playSoundEffect(SoundEffectConstants.NAVIGATION_UP)
+                    btnCalendarSetup.requestFocus()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    v.playSoundEffect(SoundEffectConstants.NAVIGATION_RIGHT)
+                    familyBoardCard.requestFocus()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    v.playSoundEffect(SoundEffectConstants.NAVIGATION_DOWN)
+                    focusDock(lastFocusedDockIndex)
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> true
+                else -> false
+            }
+        }
         familyBoardCard.setOnClickListener { openFamilyBoardDialog() }
         familyBoardCard.setOnKeyListener { v, keyCode, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
@@ -508,7 +563,8 @@ class MainActivity : Activity() {
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     v.playSoundEffect(SoundEffectConstants.NAVIGATION_LEFT)
-                    btnNextMonth.requestFocus()
+                    lockCalendarToCardLevel()
+                    calendarCard.requestFocus()
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_DOWN -> {
@@ -568,6 +624,7 @@ class MainActivity : Activity() {
         }
         calendarMonthView.onNavigateUpOut = { btnToday.requestFocus() }
         calendarMonthView.onNavigateDownOut = {
+            lockCalendarToCardLevel()
             resetCalendarToTodayIfNeeded()
             focusDock(lastFocusedDockIndex)
         }
@@ -646,7 +703,8 @@ class MainActivity : Activity() {
                 when (keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP -> {
                         v.playSoundEffect(SoundEffectConstants.NAVIGATION_UP)
-                        calendarMonthView.focusSelectedDate()
+                        lockCalendarToCardLevel()
+                        calendarCard.requestFocus()
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
